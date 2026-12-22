@@ -835,6 +835,7 @@ app.get("/api/payments/zarinpal/callback",async c=>{
           await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(orderId).run();
           await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1 WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
         }else if(order.product_id!==null)await c.env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1 WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+        const redemptions=await c.env.DB.prepare("SELECT coupon_id FROM coupon_redemptions WHERE order_id=?").bind(orderId).all<{coupon_id:number}>();for(const redemption of redemptions.results||[])await c.env.DB.prepare("UPDATE coupons SET used_count=CASE WHEN used_count>0 THEN used_count-1 ELSE 0 END WHERE id=?").bind(redemption.coupon_id).run();await c.env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(orderId).run();
         const refund=Number(order.wallet_amount_usd_cents||0);
         if(refund>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(refund,Number(order.user_id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'checkout_refund',?,'Zarinpal cancelled' FROM users WHERE id=?").bind(refund,"order-"+orderId,Number(order.user_id)).run();}
       }
@@ -851,12 +852,15 @@ app.get("/api/payments/zarinpal/callback",async c=>{
     }else if(orderId!==null){
       const order=await c.env.DB.prepare("SELECT o.*,p.delivery_method,p.title FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=?").bind(orderId).first<Record<string,unknown>>();
       if(order&&order.status==="pending_payment"){
-        if(order.product_id!==null&&order.delivery_method==="automatic"){
+        if(order.server_plan_id!==null){
+          await c.env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+          try{await completeServerOrder(c.env,orderId);}catch(e){await c.env.DB.prepare("UPDATE orders SET status='provisioning_failed',updated_at=unixepoch() WHERE id=?").bind(orderId).run();await notifyOwnerAndAdmins(c.env,Number(order.user_id),"پرداخت تأیید شد اما ساخت سرور با خطا روبه‌رو شد؛ برای بررسی ادمین ثبت شد.");}
+        }else if(order.product_id!==null&&order.delivery_method==="automatic"){
           await c.env.DB.prepare("UPDATE inventory_items SET status='delivered',delivered_at=unixepoch() WHERE order_id=? AND status='reserved'").bind(orderId).run();
           await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END WHERE id=?").bind(Number(order.product_id),Number(order.product_id),Number(order.product_id)).run();
           await c.env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(orderId).run();
         }else await c.env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
-        await notifyOwnerAndAdmins(c.env,Number(order.user_id),"پرداخت زرین‌پال سفارش شماره "+orderId+" تأیید شد.");
+        if(order.server_plan_id===null)await notifyOwnerAndAdmins(c.env,Number(order.user_id),"پرداخت زرین‌پال سفارش شماره "+orderId+" تأیید شد.");
       }
     }
     return c.json({ok:true,message:"پرداخت تأیید شد.",refId:verified.refId});
