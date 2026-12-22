@@ -55,6 +55,7 @@ app.post("/api/servers/:id/action",async c=>{
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
   if(u.role!=="admin"&&Number(s.owner_user_id)!==Number(u.id))return c.json({ok:false,error:"forbidden"},403);
   if(u.role!=="admin"&&s.protected_from_automation)return c.json({ok:false,error:"server_protected"},403);
+  if(u.role!=="admin"&&s.pending_admin_action&&body.action!=="delete")return c.json({ok:false,error:"renewal_or_admin_review_required"},409);
   if(!s.provider_id)return c.json({ok:false,error:"provider_not_linked"},409);
   try{
     const client=await getProviderClient(c,Number(s.provider_id));const hid=Number(s.hetzner_server_id);let result:unknown={accepted:true};
@@ -249,8 +250,8 @@ app.post("/api/admin/servers/:id/transfer",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({} as any));
   const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^\\d{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
-  const target=await c.env.DB.prepare("SELECT id FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number}>();if(!target)return c.json({ok:false,error:"user_not_found_or_not_started_bot"},404);
-  const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=0,updated_at=unixepoch() WHERE id=?").bind(target.id,id).run();
+  const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string}>();if(!target)return c.json({ok:false,error:"user_not_found_or_not_started_bot"},404);
+  const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=?,updated_at=unixepoch() WHERE id=?").bind(target.id,target.role==="admin"?1:0,id).run();
   if(!update.meta.changes)return c.json({ok:false,error:"server_not_found"},404);
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_owner_transferred','server',?,?)").bind(Number(admin.id),String(id),`new owner user_id=${target.id}`).run();
   return c.json({ok:true,newOwnerUserId:target.id});
