@@ -379,34 +379,26 @@ app.post("/api/servers/:id/change-ip",async c=>{
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
   if(user.role!=="admin"&&Number(s.owner_user_id)!==Number(user.id))return c.json({ok:false,error:"forbidden"},403);
   if(!s.provider_id||s.provider_type!=="hetzner")return c.json({ok:false,error:"hetzner_only"},400);
-  const freeChanges=2;
-  const changePrice=50;
-  const paid=Number(s.ip_change_count||0)>=freeChanges;
-  if(paid){
+  const freeSetting=Number(await getGatewayFlag(c,"ip_free_changes")||2),priceSetting=Number(await getGatewayFlag(c,"ip_change_price_usd_cents")||50);
+  const paid=Number(s.ip_change_count||0)>=freeSetting,changePrice=Math.max(0,Math.floor(priceSetting));
+  if(paid&&changePrice>0){
     const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
       .bind(changePrice,Number(user.id),changePrice).run();
     if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:changePrice},402);
   }
   const client=await getProviderClient(c,Number(s.provider_id));
-  let newIpId:number|undefined;
-  let oldIpId:number|undefined;
+  let newIpId:number|undefined,oldIpId:number|undefined,oldUnassigned=false,newAssigned=false,committed=false;
   try{
     const live=await client.getServer(Number(s.hetzner_server_id));
     if(live.status!=="off")throw new Error("برای تغییر IP ابتدا سرور را از داخل هتزنر خاموش کنید؛ ربات آن را خودکار خاموش نمی‌کند.");
-    const publicNet=(live as any).public_net||{};
-    const old=publicNet.ipv4||{};
+    const publicNet=(live as any).public_net||{},old=publicNet.ipv4||{};
     oldIpId=Number(old.id);
     const location=(live as any).location?.name||(live as any).datacenter?.location?.name;
     if(!oldIpId||!location)throw new Error("اطلاعات Primary IPv4 یا موقعیت سرور از Hetzner دریافت نشد.");
     const created=await client.createPrimaryIP({name:"replace-"+String(s.hetzner_server_id)+"-"+nowToken(),type:"ipv4",location});
     newIpId=created.id;
-    await client.unassignPrimaryIP(oldIpId);
-    try{await client.assignPrimaryIP(newIpId,Number(s.hetzner_server_id));}
-    catch(assignError){
-      try{await client.assignPrimaryIP(oldIpId,Number(s.hetzner_server_id));}catch(restoreError){throw new Error("اتصال IP جدید و بازیابی IP قبلی ناموفق بود. وضعیت IPها را در پنل Hetzner بررسی کنید.");}
-      try{await client.deletePrimaryIP(newIpId);}catch{}
-      throw assignError;
-    }
+    await client.unassignPrimaryIP(oldIpId);oldUnassigned=true;
+    await client.assignPrimaryIP(newIpId,Number(s.hetzner_server_id));newAssigned=true;
     const cleanupAt=Math.floor(Date.now()/1000)+1800;
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE servers SET ipv4=?,ip_change_count=ip_change_count+1,previous_ip_id=?,previous_ip_address=?,previous_ip_cleanup_at=?,updated_at=unixepoch() WHERE id=?")
@@ -414,16 +406,22 @@ app.post("/api/servers/:id/change-ip",async c=>{
       c.env.DB.prepare("INSERT OR REPLACE INTO pending_ip_cleanup(provider_id,ip_id,ip_address,cleanup_at) VALUES(?,?,?,?)")
         .bind(Number(s.provider_id),String(oldIpId),String(old.ip||""),cleanupAt)
     ]);
-    if(paid)await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'ip_change',? FROM users WHERE id=?")
+    committed=true;
+    if(paid&&changePrice>0)await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'ip_change',? FROM users WHERE id=?")
       .bind(-changePrice,"تغییر IP سرور "+String(s.name),Number(user.id)).run();
     return c.json({ok:true,ipv4:created.ip,chargedUsdCents:paid?changePrice:0,previousIpHeldForSeconds:1800});
   }catch(e){
-    if(newIpId){try{await client.deletePrimaryIP(newIpId);}catch{}}
-    if(paid){
+    if(!committed&&oldUnassigned){
+      try{if(newAssigned)await client.unassignPrimaryIP(Number(newIpId));await client.assignPrimaryIP(Number(oldIpId),Number(s.hetzner_server_id));}
+      catch(restoreError){console.error("primary_ip_rollback_failed",restoreError);await notifyOwnerAndAdmins(c.env,Number(s.owner_user_id)||null,"خطای بازیابی IP قبلی رخ داد؛ وضعیت IP سرور را فوراً در پنل Hetzner بررسی کنید.");}
+    }
+    if(newIpId&&!newAssigned){try{await client.deletePrimaryIP(newIpId);}catch{}}
+    if(newIpId&&newAssigned&&!committed){try{await client.deletePrimaryIP(newIpId);}catch{}}
+    if(paid&&changePrice>0){
       await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(changePrice,Number(user.id)).run();
       await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'ip_change_refund','Refund after IP change failure' FROM users WHERE id=?").bind(changePrice,Number(user.id)).run();
     }
-    return c.json({ok:false,error:e instanceof Error?e.message:"ip_change_failed",refunded:paid},502);
+    return c.json({ok:false,error:e instanceof Error?e.message:"ip_change_failed",refunded:paid&&changePrice>0},502);
   }
 });
 
