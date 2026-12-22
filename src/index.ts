@@ -545,6 +545,34 @@ app.post("/api/admin/categories/:id/active",async c=>{
   await c.env.DB.prepare("UPDATE product_categories SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();return c.json({ok:true});
 });
 
+app.get("/api/admin/coupons",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare("SELECT id,code,discount_percent,discount_usd_cents,applies_to,max_uses,used_count,max_uses_per_user,expires_at,is_active,created_at FROM coupons ORDER BY created_at DESC LIMIT 200").all();
+  return c.json({ok:true,coupons:rows.results});
+});
+app.post("/api/admin/coupons",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{code?:string;discountPercent?:number;discountUsdCents?:number;appliesTo?:string;maxUses?:number|null;maxUsesPerUser?:number|null;expiresAt?:number|null}>().catch(()=>({} as any));
+  const code=String(b.code||"").trim().toUpperCase(),percent=Number(b.discountPercent||0),fixed=Number(b.discountUsdCents||0);
+  const scopes=["all","servers","server_purchase","server_renewal","product_purchase"];
+  if(!/^[A-Z0-9_-]{3,40}$/.test(code)||percent<0||percent>100||fixed<0||!scopes.includes(String(b.appliesTo||"all"))||(!percent&&!fixed))return c.json({ok:false,error:"invalid_coupon"},400);
+  const maxUses=b.maxUses===null||b.maxUses===undefined?null:Number(b.maxUses),perUser=b.maxUsesPerUser===null||b.maxUsesPerUser===undefined?null:Number(b.maxUsesPerUser),expires=b.expiresAt===null||b.expiresAt===undefined?null:Number(b.expiresAt);
+  if(maxUses!==null&&(!Number.isSafeInteger(maxUses)||maxUses<1)||perUser!==null&&(!Number.isSafeInteger(perUser)||perUser<1)||expires!==null&&(!Number.isSafeInteger(expires)||expires<=Math.floor(Date.now()/1000)))return c.json({ok:false,error:"invalid_coupon_limits"},400);
+  try{
+    const result=await c.env.DB.prepare("INSERT INTO coupons(code,discount_percent,discount_usd_cents,applies_to,max_uses,max_uses_per_user,expires_at) VALUES(?,?,?,?,?,?,?)")
+      .bind(code,percent,fixed,String(b.appliesTo||"all"),maxUses,perUser,expires).run();
+    await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'coupon_created','coupon',?,?)").bind(Number(admin.id),String(result.meta.last_row_id),code+" "+percent+"%").run();
+    return c.json({ok:true,id:result.meta.last_row_id},201);
+  }catch{return c.json({ok:false,error:"coupon_code_already_exists"},409);}
+});
+app.post("/api/admin/coupons/:id/active",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id")),b=await c.req.json<{active?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  await c.env.DB.prepare("UPDATE coupons SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'coupon_status_changed','coupon',?,?)").bind(Number(admin.id),String(id),String(b.active)).run();
+  return c.json({ok:true});
+});
 app.get("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const rows=await c.env.DB.prepare("SELECT * FROM products ORDER BY category,title").all();
