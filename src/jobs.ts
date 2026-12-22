@@ -104,34 +104,71 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
   }
 
 
-  // Poll crypto gateways and atomically approve top-ups only after confirmed settlement.
-  const pendingPayments=await env.DB.prepare("SELECT id,provider,provider_payment_id,wallet_topup_id,amount_usd_cents FROM payments WHERE status='pending' AND provider IN ('oxapay','nowpayments') AND wallet_topup_id IS NOT NULL ORDER BY id LIMIT 100").all<Record<string,unknown>>();
+  // Poll crypto gateways and settle wallet top-ups or product orders.
+  const pendingPayments=await env.DB.prepare("SELECT id,provider,provider_payment_id,wallet_topup_id,order_id,amount_usd_cents,expires_at FROM payments WHERE status='pending' AND provider IN ('oxapay','nowpayments') ORDER BY id LIMIT 100").all<Record<string,unknown>>();
   for(const payment of pendingPayments.results||[]){
     try{
-      const provider=String(payment.provider),topupId=Number(payment.wallet_topup_id);
-      const topup=await env.DB.prepare("SELECT status FROM wallet_topups WHERE id=?").bind(topupId).first<{status:string}>();
-      if(!topup||topup.status!=="pending")continue;
+      const provider=String(payment.provider),topupId=payment.wallet_topup_id===null?null:Number(payment.wallet_topup_id),orderId=payment.order_id===null?null:Number(payment.order_id);
       const secretKey=provider==="oxapay"?"gateway_oxapay_api_key":"gateway_nowpayments_api_key";
       const secret=await env.DB.prepare("SELECT value FROM admin_settings WHERE key=?").bind(secretKey).first<{value:string}>();
       if(!secret?.value)continue;
       const apiKey=await decryptSecret(secret.value,env.ENCRYPTION_KEY);
-      let status="",amount:number|undefined,orderId:string|undefined;
+      let status="",amount:number|undefined,externalOrderId:string|undefined;
       if(provider==="oxapay"){
-        const result=await checkOxaStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.amount;orderId=result.orderId;
+        const result=await checkOxaStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.amount;externalOrderId=result.orderId;
       }else{
-        const result=await checkNowStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.priceAmount;orderId=result.orderId;
+        const result=await checkNowStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.priceAmount;externalOrderId=result.orderId;
       }
-      const expectedOrder="topup-"+topupId;
-      if(orderId&&orderId!==expectedOrder){console.error("payment_order_mismatch",payment.id,orderId);continue;}
-      if(amount!==undefined&&Number.isFinite(amount)&&Math.abs(amount-Number(payment.amount_usd_cents)/100)>0.03){console.error("payment_amount_mismatch",payment.id,amount);continue;}
+      const expectedOrder=topupId!==null?"topup-"+topupId:"order-"+orderId;
+      if(externalOrderId&&externalOrderId!==expectedOrder){console.error("payment_order_mismatch",payment.id,externalOrderId);continue;}
+      if(provider==="nowpayments"&&amount!==undefined&&Number.isFinite(amount)&&Math.abs(amount-Number(payment.amount_usd_cents)/100)>0.03){console.error("payment_amount_mismatch",payment.id,amount);continue;}
       const paid=provider==="nowpayments"?status==="finished":["paid","confirmed","complete","completed"].includes(status);
-      const failed=["failed","expired","refunded","cancelled","canceled"].includes(status);
+      const expired=payment.expires_at!==null&&Number(payment.expires_at)<=now;
+      const failed=["failed","expired","refunded","cancelled","canceled"].includes(status)||expired;
       if(paid){
-        await env.DB.prepare("UPDATE payments SET status='confirmed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status,Number(payment.id)).run();
-        await env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind(provider+" confirmed",topupId).run();
+        const claimed=await env.DB.prepare("UPDATE payments SET status='confirmed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status,Number(payment.id)).run();
+        if(!claimed.meta.changes)continue;
+        if(topupId!==null){
+          await env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind(provider+" confirmed",topupId).run();
+        }else if(orderId!==null){
+          const order=await env.DB.prepare("SELECT o.*,p.delivery_method,p.title FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=?").bind(orderId).first<Record<string,unknown>>();
+          if(!order||order.status!=="pending_payment")continue;
+          if(order.product_id!==null&&order.delivery_method==="automatic"){
+            await env.DB.prepare("UPDATE inventory_items SET status='delivered',delivered_at=unixepoch() WHERE order_id=? AND status='reserved'").bind(orderId).run();
+            await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END,updated_at=unixepoch() WHERE id=?").bind(Number(order.product_id),Number(order.product_id),Number(order.product_id)).run();
+            await env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+          }else{
+            await env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+          }
+          await notifyOwnerAndAdmins(env,Number(order.user_id),`پرداخت سفارش شماره ${orderId} تأیید شد. وضعیت سفارش: ${order.delivery_method==="automatic"?"تحویل خودکار انجام شد":"در انتظار تحویل ادمین"}.`);
+        }
       }else if(failed){
-        await env.DB.prepare("UPDATE payments SET status='failed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status,Number(payment.id)).run();
-        await env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=? AND status='pending'").bind(provider+" "+status,topupId).run();
+        const claimed=await env.DB.prepare("UPDATE payments SET status='failed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status||"timeout",Number(payment.id)).run();
+        if(!claimed.meta.changes)continue;
+        if(topupId!==null){
+          await env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=? AND status='pending'").bind(provider+" "+(status||"timeout"),topupId).run();
+        }else if(orderId!==null){
+          const order=await env.DB.prepare("SELECT * FROM orders WHERE id=? AND status='pending_payment'").bind(orderId).first<Record<string,unknown>>();
+          if(order){
+            await env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+            if(order.product_id!==null){
+              const product=await env.DB.prepare("SELECT delivery_method FROM products WHERE id=?").bind(Number(order.product_id)).first<{delivery_method:string}>();
+              if(product?.delivery_method==="automatic"){
+                await env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL,delivered_at=NULL WHERE order_id=? AND status='reserved'").bind(orderId).run();
+                await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1,updated_at=unixepoch() WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
+              }else await env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1,updated_at=unixepoch() WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+            }
+            const walletRefund=Number(order.wallet_amount_usd_cents||0);
+            if(walletRefund>0){
+              await env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(walletRefund,Number(order.user_id)).run();
+              await env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'checkout_refund',?,'Refund after payment failure' FROM users WHERE id=?").bind(walletRefund,"order-"+orderId,Number(order.user_id)).run();
+            }
+            const redemptions=await env.DB.prepare("SELECT coupon_id FROM coupon_redemptions WHERE order_id=?").bind(orderId).all<{coupon_id:number}>();
+            for(const redemption of redemptions.results||[])await env.DB.prepare("UPDATE coupons SET used_count=CASE WHEN used_count>0 THEN used_count-1 ELSE 0 END WHERE id=?").bind(redemption.coupon_id).run();
+            await env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(orderId).run();
+            await notifyOwnerAndAdmins(env,Number(order.user_id),`پرداخت سفارش شماره ${orderId} ناموفق یا منقضی شد؛ مبلغ کیف پول به حساب شما برگشت.`);
+          }
+        }
       }
     }catch(e){console.error("payment_poll_failed",payment.id,e);}
   }
