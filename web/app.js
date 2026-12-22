@@ -163,8 +163,12 @@ document.querySelector("#ticket-submit").addEventListener("click",async()=>{
 });
 async function loadAccount(){
   const target=document.querySelector("#account");
-  target.innerHTML=card("مشخصات",`<p>نام: ${esc(currentUser?.first_name)} ${esc(currentUser?.last_name)}</p><p>شناسه تلگرام: ${esc(currentUser?.telegram_id)}</p><p>نام کاربری: @${esc(currentUser?.username||"—")}</p><p>نقش: ${esc(currentUser?.role)}</p><p>موجودی: ${money(currentUser?.wallet_balance_usd_cents)}</p>`);
-  try{const data=await api("/api/orders");document.querySelector("#orders").innerHTML=data.orders.length?data.orders.map(o=>card("سفارش #"+o.id,`<p>${esc(o.title||"خرید سرور")} · ${esc(o.status)}</p><p>${money(o.amount_usd_cents)}</p>`)).join(""):"<p>سفارشی ثبت نشده است.</p>";}catch(e){document.querySelector("#orders").textContent=e.message;}
+  target.innerHTML=card("مشخصات",`<p>نام: ${esc(currentUser?.first_name)} ${esc(currentUser?.last_name)}</p><p>ایمیل: ${esc(currentUser?.email||"—")}</p><p>شناسه تلگرام: ${esc(currentUser?.telegram_id)}</p><p>نام کاربری: @${esc(currentUser?.username||"—")}</p><p>نقش: ${esc(currentUser?.role)}</p><p>موجودی: ${money(currentUser?.wallet_balance_usd_cents)}</p>`);
+  try{
+    const data=await api("/api/orders");
+    document.querySelector("#orders").innerHTML=data.orders.length?data.orders.map(o=>card("سفارش #"+o.id,`<p>${esc(o.title||o.server_name||"خرید سرور")} · ${esc(o.status)}</p><p>${money(o.amount_usd_cents)}</p><p>${o.server_name?"سرور: "+esc(o.server_name):""}</p>`,o.status==="delivered"?'<button class="action order-delivery" data-id="'+o.id+'">مشاهده اطلاعات تحویل</button>':"")).join(""):"<p>سفارشی ثبت نشده است.</p>";
+    document.querySelectorAll(".order-delivery").forEach(btn=>btn.onclick=async()=>{try{const r=await api("/api/orders/"+btn.dataset.id+"/delivery");alert(r.delivery.join("\\n\\n"));}catch(e){alert(e.message);}});
+  }catch(e){document.querySelector("#orders").textContent=e.message;}
 }
 async function loadAdmin(){
   const target=document.querySelector("#admin");target.innerHTML="<p>در حال دریافت اطلاعات مدیریت…</p>";
