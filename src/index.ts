@@ -152,7 +152,7 @@ app.get("/api/categories",async c=>{
 });
 app.get("/api/products",async c=>{
   const category=(c.req.query("category")||"").trim();
-  const sql="SELECT id,category,title,description,price_usd_cents,stock,image_url FROM products WHERE is_active=1 AND (is_hidden_when_sold_out=0 OR stock>0) "+(category?"AND category=? ":"")+"ORDER BY category,title";
+  const sql="SELECT id,category,title,description,price_usd_cents,stock,image_url FROM products WHERE is_active=1 AND (is_hidden_when_sold_out=0 OR stock>0 OR stock<0) "+(category?"AND category=? ":"")+"ORDER BY category,title";
   const rows=category?await c.env.DB.prepare(sql).bind(category).all():await c.env.DB.prepare(sql).all();
   return c.json({ok:true,products:rows.results});
 });
@@ -598,15 +598,15 @@ app.post("/api/admin/products/:id/settings",async c=>{
   const imageUrl=b.imageUrl===undefined?null:String(b.imageUrl||"").trim();
   if(imageUrl){try{const u=new URL(imageUrl);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_image_url"},400);}}
   await c.env.DB.prepare("UPDATE products SET is_active=COALESCE(?,is_active),price_usd_cents=COALESCE(?,price_usd_cents),stock=COALESCE(?,stock),description=COALESCE(?,description),image_url=COALESCE(?,image_url),updated_at=unixepoch() WHERE id=?")
-    .bind(typeof b.active==="boolean"?(b.active?1:0):null,Number.isSafeInteger(b.priceUsdCents)&&Number(b.priceUsdCents)>=0?b.priceUsdCents:null,Number.isSafeInteger(b.stock)&&Number(b.stock)>=0?b.stock:null,b.description===undefined?null:String(b.description).slice(0,2000),imageUrl,id).run();
+    .bind(typeof b.active==="boolean"?(b.active?1:0):null,Number.isSafeInteger(b.priceUsdCents)&&Number(b.priceUsdCents)>=0?b.priceUsdCents:null,Number.isSafeInteger(b.stock)&&(Number(b.stock)>=0||Number(b.stock)<0)?b.stock:null,b.description===undefined?null:String(b.description).slice(0,2000),imageUrl,id).run();
   return c.json({ok:true});
 });
 app.post("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({} as any));
-  const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=Number(b.stock||0),imageUrl=String(b.imageUrl||"").trim();
+  const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=b.stock===undefined?1:Number(b.stock),imageUrl=String(b.imageUrl||"").trim();
   if(imageUrl){try{const u=new URL(imageUrl);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_image_url"},400);}}
-  if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||stock<0||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
+  if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||(b.deliveryMethod==="automatic"&&stock<0)||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
   await c.env.DB.prepare("INSERT OR IGNORE INTO product_categories(name,slug) VALUES(?,?)").bind(category,category.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g,"-")).run();
   const r=await c.env.DB.prepare("INSERT INTO products(category,title,description,price_usd_cents,stock,image_url,delivery_method) VALUES(?,?,?,?,?,?,?)")
     .bind(category,title,String(b.description||"").slice(0,2000),price,stock,imageUrl||null,b.deliveryMethod||"manual").run();
@@ -635,7 +635,7 @@ app.post("/api/products/:id/purchase",async c=>{
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10)return c.json({ok:false,error:"invalid_order"},400);
   const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
   if(!p)return c.json({ok:false,error:"product_unavailable"},404);
-  if(Number(p.stock)<quantity)return c.json({ok:false,error:"out_of_stock"},409);
+  if(Number(p.stock)>=0&&Number(p.stock)<quantity)return c.json({ok:false,error:"out_of_stock"},409);
   const subtotal=Number(p.price_usd_cents)*quantity;
   const coupon=await reserveCoupon(c,b.couponCode,"product_purchase",Number(user.id),subtotal);
   if(coupon.error)return c.json({ok:false,error:coupon.error},400);
@@ -1039,7 +1039,7 @@ app.post("/api/products/:id/checkout",async c=>{
   const quantity=Number(b.quantity||1),provider=b.provider||"wallet";
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10||!["wallet","oxapay","nowpayments","zarinpal"].includes(provider))return c.json({ok:false,error:"invalid_checkout"},400);
   const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
-  if(!p||Number(p.stock)<quantity)return c.json({ok:false,error:"product_unavailable_or_out_of_stock"},409);
+  if(!p||(Number(p.stock)>=0&&Number(p.stock)<quantity)||(p.delivery_method==="automatic"&&Number(p.stock)<0))return c.json({ok:false,error:"product_unavailable_or_out_of_stock"},409);
   const subtotal=Number(p.price_usd_cents)*quantity;
   const coupon=await reserveCoupon(c,b.couponCode,"product_purchase",Number(user.id),subtotal);
   if(coupon.error)return c.json({ok:false,error:coupon.error},400);
@@ -1077,7 +1077,7 @@ app.post("/api/products/:id/checkout",async c=>{
     }
     await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),updated_at=unixepoch() WHERE id=?").bind(id,id).run();
   }else{
-    const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=unixepoch() WHERE id=? AND stock>=?").bind(quantity,id,quantity).run();
+    const stock=Number(p.stock)<0?{meta:{changes:1}}:await c.env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=unixepoch() WHERE id=? AND stock>=?").bind(quantity,id,quantity).run();
     if(!stock.meta.changes){
       await c.env.DB.prepare("UPDATE orders SET status='failed' WHERE id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);
       if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();
@@ -1118,7 +1118,7 @@ app.post("/api/products/:id/checkout",async c=>{
   }catch(e){
     await c.env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(order.id).run();
     if(p.delivery_method==="automatic")await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(order.id).run();
-    else await c.env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1,updated_at=unixepoch() WHERE id=?").bind(quantity,id).run();
+    else await c.env.DB.prepare("UPDATE products SET stock=CASE WHEN stock<0 THEN stock ELSE stock+? END,is_active=1,updated_at=unixepoch() WHERE id=?").bind(quantity,id).run();
     await c.env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);
     if(walletUse>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_checkout_refund',?,'Refund after gateway error' FROM users WHERE id=?").bind(walletUse,"order-"+order.id,Number(user.id)).run();}
     return c.json({ok:false,error:e instanceof Error?e.message:"gateway_create_failed",refunded:true},502);
