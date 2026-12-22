@@ -9,8 +9,8 @@ async function telegramCall(token:string,method:string,body:unknown){
 async function send(token:string,chatId:string|number,text:string,replyMarkup?:unknown){
   await telegramCall(token,"sendMessage",{chat_id:chatId,text,reply_markup:replyMarkup,disable_web_page_preview:true});
 }
-function mainKeyboard(url:string,customButtons:Array<{label:string;url:string}> = []){
-  const rows:any[]=[[{text:"🛍 ورود به فروشگاه و پنل",web_app:{url}}],[{text:"🖥 سرورهای من",callback_data:"my_servers"},{text:"💰 کیف پول",callback_data:"my_wallet"}]];
+function mainKeyboard(url:string,customButtons:Array<{label:string;url:string}> = [],english=false){
+  const rows:any[]=[[{text:english?"🛍 Open shop and account":"🛍 ورود به فروشگاه و پنل",web_app:{url}}],[{text:english?"🖥 My servers":"🖥 سرورهای من",callback_data:"my_servers"},{text:english?"💰 Wallet":"💰 کیف پول",callback_data:"my_wallet"}]];
   for(let i=0;i<customButtons.length;i+=2)rows.push(customButtons.slice(i,i+2).map(b=>({text:b.label,url:b.url})));
   return {inline_keyboard:rows};
 }
@@ -53,7 +53,7 @@ export async function processTelegramUpdate(env:BotEnv,update:Record<string,any>
   try{const setting=await env.DB.prepare("SELECT value FROM admin_settings WHERE key='shop_custom_buttons'").first<{value:string}>();const parsed=JSON.parse(setting?.value||"[]");if(Array.isArray(parsed))customButtons=parsed.filter(x=>x&&typeof x.label==="string"&&typeof x.url==="string").slice(0,12);}catch{}
   if(command==="/start"||command==="/menu"){
     if(!appUrl){await send(env.BOT_TOKEN,chatId,english?"Welcome. The Mini App URL has not been configured yet.":"خوش آمدید. آدرس Mini App هنوز توسط مدیر تنظیم نشده است.");return;}
-    await send(env.BOT_TOKEN,chatId,english?"Welcome to Baluch Market. Open the shop and manage your services below.":"به فروشگاه و پنل مدیریت خوش آمدید. برای ادامه دکمه زیر را بزنید.",mainKeyboard(appUrl,customButtons));
+    await send(env.BOT_TOKEN,chatId,english?"Welcome to Baluch Market. Open the shop and manage your services below.":"به فروشگاه و پنل مدیریت خوش آمدید. برای ادامه دکمه زیر را بزنید.",mainKeyboard(appUrl,customButtons,english));
   }else if(command==="/wallet"){
     await send(env.BOT_TOKEN,chatId,english?`Wallet balance: ${(user.wallet_balance_usd_cents/100).toFixed(2)}`:`موجودی کیف پول شما: ${(user.wallet_balance_usd_cents/100).toFixed(2)}`);
   }else if(command==="/servers"){
@@ -61,7 +61,7 @@ export async function processTelegramUpdate(env:BotEnv,update:Record<string,any>
     const lines=(rows.results||[]).map(s=>`• ${s.name} | ${s.ipv4||"IP در حال تخصیص"} | ${s.status}`).join("\n");
     await send(env.BOT_TOKEN,chatId,lines||(english?"No servers are assigned to your account yet.":"هنوز سروری به حساب شما اختصاص داده نشده است."));
   }else if(command==="/admin"&&user.role==="admin"){
-    await send(env.BOT_TOKEN,chatId,english?"Admin tools are available in the Mini App.":"منوی مدیریت در Mini App در دسترس است.",appUrl?mainKeyboard(appUrl,customButtons):undefined);
+    await send(env.BOT_TOKEN,chatId,english?"Admin tools are available in the Mini App.":"منوی مدیریت در Mini App در دسترس است.",appUrl?mainKeyboard(appUrl,customButtons,english):undefined);
   }else if(command==="/help"){
     await send(env.BOT_TOKEN,chatId,english?"Commands:\n/start or /menu — Open the shop\n/servers — My servers\n/wallet — Wallet balance\n/help — Help":"دستورها:\n/start یا /menu — ورود به فروشگاه\n/servers — سرورهای من\n/wallet — موجودی کیف پول\n/help — راهنما");
   }else if(text){
