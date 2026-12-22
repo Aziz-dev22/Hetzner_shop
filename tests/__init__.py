@@ -1,4 +1,0 @@
-"""
-Hetzner Shop
-Tests Package
-"""
