@@ -80,12 +80,18 @@ app.get("/api/admin/overview",async c=>{
 app.get("/api/admin/users",async c=>{
   const u=await requireAdmin(c);if(u instanceof Response)return u;
   const q=(c.req.query("q")||"").trim().replace(/^@/,"");
+  const page=Math.max(1,Math.min(10000,Number(c.req.query("page")||1)));
+  const pageSize=20,offset=(page-1)*pageSize;
+  const where=q?"WHERE u.telegram_id=? OR u.username LIKE ? OR u.first_name LIKE ? OR u.last_name LIKE ?":"";
+  const countSql="SELECT COUNT(*) AS total FROM users u "+where;
+  const count=q?await c.env.DB.prepare(countSql).bind(q,"%"+q+"%","%"+q+"%","%"+q+"%").first():await c.env.DB.prepare(countSql).first();
   const sql=`SELECT u.id,u.telegram_id,u.username,u.first_name,u.last_name,u.role,u.wallet_balance_usd_cents,u.is_blocked,
     (SELECT COUNT(*) FROM servers s WHERE s.owner_user_id=u.id AND s.status!='deleted') AS server_count
-    FROM users u ${q?"WHERE u.telegram_id=? OR u.username LIKE ? OR u.first_name LIKE ? OR u.last_name LIKE ?":""}
-    ORDER BY (u.wallet_balance_usd_cents>0 OR EXISTS(SELECT 1 FROM servers s WHERE s.owner_user_id=u.id AND s.status!='deleted')) DESC,u.id DESC LIMIT 50`;
-  const rows=q?await c.env.DB.prepare(sql).bind(q,`%${q}%`,`%${q}%`,`%${q}%`).all():await c.env.DB.prepare(sql).all();
-  return c.json({ok:true,users:rows.results});
+    FROM users u ${where}
+    ORDER BY (u.wallet_balance_usd_cents>0 OR EXISTS(SELECT 1 FROM servers s WHERE s.owner_user_id=u.id AND s.status!='deleted')) DESC,u.id DESC LIMIT ? OFFSET ?`;
+  const rows=q?await c.env.DB.prepare(sql).bind(q,"%"+q+"%","%"+q+"%","%"+q+"%",pageSize,offset).all():await c.env.DB.prepare(sql).bind(pageSize,offset).all();
+  const total=Number((count as any)?.total||0);
+  return c.json({ok:true,users:rows.results,page,pageSize,total,pages:Math.ceil(total/pageSize)});
 });
 app.post("/api/admin/users/:id/wallet",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
