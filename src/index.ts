@@ -787,6 +787,13 @@ app.post("/api/admin/broadcast",async c=>{
 });
 
 
+app.post("/api/admin/orders/:id/retry-server",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,user_id,status,server_plan_id FROM orders WHERE id=? AND server_plan_id IS NOT NULL").bind(id).first<{id:number;user_id:number;status:string;server_plan_id:number}>();
+  if(!order||!["paid","provisioning_failed","provisioning"].includes(order.status))return c.json({ok:false,error:"server_order_not_retryable"},404);
+  try{await completeServerOrder(c.env,id);return c.json({ok:true});}
+  catch(e){await c.env.DB.prepare("UPDATE orders SET status='provisioning_failed',updated_at=unixepoch() WHERE id=?").bind(id).run();return c.json({ok:false,error:e instanceof Error?e.message:"provisioning_failed"},502);}
+});
 app.get("/api/admin/orders",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const rows=await c.env.DB.prepare(`SELECT o.*,u.telegram_id,u.username,p.title FROM orders o
