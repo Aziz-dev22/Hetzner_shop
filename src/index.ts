@@ -782,123 +782,51 @@ app.post("/api/wallet/topups/zarinpal",async c=>{
 });
 
 app.get("/api/payments/zarinpal/callback",async c=>{
-  const authority=c.req.query("Authority")||"",status=c.req.query("Status")||"",topupId=Number(c.req.query("topupId"));
-  if(!authority||status.toUpperCase()!=="OK"||!Number.isSafeInteger(topupId))return c.json({ok:false,error:"payment_cancelled"},400);
-  const payment=await c.env.DB.prepare("SELECT * FROM payments WHERE provider='zarinpal' AND provider_payment_id=? AND wallet_topup_id=? AND status='pending'").bind(authority,topupId).first<Record<string,unknown>>();
+  const authority=c.req.query("Authority")||"",status=c.req.query("Status")||"";
+  const topupRaw=c.req.query("topupId"),orderRaw=c.req.query("orderId");
+  const topupId=topupRaw?Number(topupRaw):null,orderId=orderRaw?Number(orderRaw):null;
+  if(!authority||!topupId&&!orderId)return c.json({ok:false,error:"payment_reference_missing"},400);
+  const payment=await c.env.DB.prepare("SELECT * FROM payments WHERE provider='zarinpal' AND provider_payment_id=? AND status='pending' AND ((wallet_topup_id IS NOT NULL AND wallet_topup_id=?) OR (order_id IS NOT NULL AND order_id=?))")
+    .bind(authority,topupId,orderId).first<Record<string,unknown>>();
   if(!payment)return c.json({ok:false,error:"payment_not_found_or_processed"},404);
+  if(status.toUpperCase()!=="OK"){
+    await c.env.DB.prepare("UPDATE payments SET status='failed',raw_status='cancelled',updated_at=unixepoch() WHERE id=? AND status='pending'").bind(Number(payment.id)).run();
+    if(topupId!==null)await c.env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note='Zarinpal cancelled' WHERE id=? AND status='pending'").bind(topupId).run();
+    if(orderId!==null){
+      const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND status='pending_payment'").bind(orderId).first<Record<string,unknown>>();
+      if(order){
+        await c.env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+        const product=order.product_id?await c.env.DB.prepare("SELECT delivery_method FROM products WHERE id=?").bind(Number(order.product_id)).first<{delivery_method:string}>():null;
+        if(product?.delivery_method==="automatic"){
+          await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(orderId).run();
+          await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1 WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
+        }else if(order.product_id!==null)await c.env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1 WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+        const refund=Number(order.wallet_amount_usd_cents||0);
+        if(refund>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(refund,Number(order.user_id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'checkout_refund',?,'Zarinpal cancelled' FROM users WHERE id=?").bind(refund,"order-"+orderId,Number(order.user_id)).run();}
+      }
+    }
+    return c.json({ok:false,error:"payment_cancelled"});
+  }
   const merchant=await getGatewaySecret(c,"gateway_zarinpal_merchant_id"),sandbox=(await getGatewayFlag(c,"gateway_zarinpal_sandbox"))==="1";
   try{
     const verified=await verifyZarinpal(merchant,authority,Number(payment.amount_local),sandbox);
     if(verified.code!==100&&verified.code!==101)return c.json({ok:false,error:"zarinpal_verification_failed",code:verified.code},400);
     await c.env.DB.prepare("UPDATE payments SET status='confirmed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(String(verified.refId||verified.code),Number(payment.id)).run();
-    await c.env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind("Zarinpal ref: "+String(verified.refId||""),topupId).run();
-    return c.json({ok:true,message:"پرداخت تأیید شد و کیف پول شارژ شد.",refId:verified.refId});
+    if(topupId!==null){
+      await c.env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind("Zarinpal ref: "+String(verified.refId||""),topupId).run();
+    }else if(orderId!==null){
+      const order=await c.env.DB.prepare("SELECT o.*,p.delivery_method,p.title FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=?").bind(orderId).first<Record<string,unknown>>();
+      if(order&&order.status==="pending_payment"){
+        if(order.product_id!==null&&order.delivery_method==="automatic"){
+          await c.env.DB.prepare("UPDATE inventory_items SET status='delivered',delivered_at=unixepoch() WHERE order_id=? AND status='reserved'").bind(orderId).run();
+          await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END WHERE id=?").bind(Number(order.product_id),Number(order.product_id),Number(order.product_id)).run();
+          await c.env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+        }else await c.env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+        await notifyOwnerAndAdmins(c.env,Number(order.user_id),"پرداخت زرین‌پال سفارش شماره "+orderId+" تأیید شد.");
+      }
+    }
+    return c.json({ok:true,message:"پرداخت تأیید شد.",refId:verified.refId});
   }catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"verification_failed"},502);}
-});
-
-
-app.get("/api/wallet/transactions",async c=>{
-  const user=await authenticate(c);if(user instanceof Response)return user;
-  const rows=await c.env.DB.prepare("SELECT id,amount_usd_cents,balance_after_usd_cents,type,reference,description,created_at FROM wallet_transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(Number(user.id)).all();
-  return c.json({ok:true,transactions:rows.results});
-});
-app.post("/api/admin/users/:id/block",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{blocked?:boolean}>().catch(()=>({} as any));
-  if(!Number.isSafeInteger(id)||id<=0||typeof b.blocked!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
-  const r=await c.env.DB.prepare("UPDATE users SET is_blocked=?,updated_at=unixepoch() WHERE id=?").bind(b.blocked?1:0,id).run();
-  if(!r.meta.changes)return c.json({ok:false,error:"user_not_found"},404);
-  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,?,?,?,?)").bind(Number(admin.id),b.blocked?"user_blocked":"user_unblocked","user",String(id),"Admin changed user access").run();
-  return c.json({ok:true});
-});
-app.get("/api/admin/providers/:id/catalog",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
-  try{const client=await getProviderClient(c,id);const [types,locations]=await Promise.all([client.listServerTypes(),client.listLocations()]);return c.json({ok:true,serverTypes:types,locations});}
-  catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"catalog_failed"},502);}
-});
-app.post("/api/admin/providers/:id/settings",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{isActive?:boolean;salesEnabled?:boolean;priority?:number}>().catch(()=>({} as any));
-  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
-  await c.env.DB.prepare("UPDATE providers SET is_active=COALESCE(?,is_active),sales_enabled=COALESCE(?,sales_enabled),priority=COALESCE(?,priority),updated_at=unixepoch() WHERE id=?")
-    .bind(typeof b.isActive==="boolean"?(b.isActive?1:0):null,typeof b.salesEnabled==="boolean"?(b.salesEnabled?1:0):null,Number.isSafeInteger(b.priority)?b.priority:null,id).run();
-  return c.json({ok:true});
-});
-app.post("/api/admin/plans/:id/settings",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{isActive?:boolean;sortOrder?:number;displayName?:string;marginPercent?:number}>().catch(()=>({} as any));
-  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_plan"},400);
-  await c.env.DB.prepare("UPDATE plans SET is_active=COALESCE(?,is_active),sort_order=COALESCE(?,sort_order),display_name=COALESCE(?,display_name),margin_percent=COALESCE(?,margin_percent),updated_at=unixepoch() WHERE id=?")
-    .bind(typeof b.isActive==="boolean"?(b.isActive?1:0):null,Number.isSafeInteger(b.sortOrder)?b.sortOrder:null,b.displayName?String(b.displayName).slice(0,100):null,Number.isFinite(b.marginPercent)?b.marginPercent:null,id).run();
-  return c.json({ok:true});
-});
-
-app.get("/api/admin/coupons",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const rows=await c.env.DB.prepare("SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200").all();
-  return c.json({ok:true,coupons:rows.results});
-});
-app.post("/api/admin/coupons",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const b=await c.req.json<{code?:string;discountPercent?:number;discountUsdCents?:number;appliesTo?:string;maxUses?:number|null;maxUsesPerUser?:number|null;expiresAt?:number|null}>().catch(()=>({} as any));
-  const code=String(b.code||"").trim().toUpperCase(),percent=Number(b.discountPercent||0),fixed=Number(b.discountUsdCents||0);
-  if(!/^[A-Z0-9_-]{3,32}$/.test(code)||percent<0||percent>100||fixed<0||!Number.isSafeInteger(fixed)||percent>0&&fixed>0)return c.json({ok:false,error:"invalid_coupon"},400);
-  const scope=String(b.appliesTo||"all");
-  if(!["all","servers","server_purchase","server_renewal","product_purchase","renewal"].includes(scope))return c.json({ok:false,error:"invalid_scope"},400);
-  const maxUses=b.maxUses==null?null:Number(b.maxUses),perUser=b.maxUsesPerUser==null?null:Number(b.maxUsesPerUser);
-  if(maxUses!==null&&(!Number.isSafeInteger(maxUses)||maxUses<1)||perUser!==null&&(!Number.isSafeInteger(perUser)||perUser<1))return c.json({ok:false,error:"invalid_use_limit"},400);
-  const expires=b.expiresAt==null?null:Number(b.expiresAt);
-  if(expires!==null&&(!Number.isSafeInteger(expires)||expires<=Math.floor(Date.now()/1000)))return c.json({ok:false,error:"invalid_expiry"},400);
-  try{
-    const r=await c.env.DB.prepare("INSERT INTO coupons(code,discount_percent,discount_usd_cents,applies_to,max_uses,max_uses_per_user,expires_at) VALUES(?,?,?,?,?,?,?)").bind(code,percent,fixed,scope,maxUses,perUser,expires).run();
-    await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'coupon_created','coupon',?,?)").bind(Number(admin.id),String(r.meta.last_row_id),code).run();
-    return c.json({ok:true,id:r.meta.last_row_id},201);
-  }catch{return c.json({ok:false,error:"coupon_code_already_exists"},409);}
-});
-app.post("/api/admin/coupons/:id/active",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{active?:boolean}>().catch(()=>({} as any));
-  if(!Number.isSafeInteger(id)||id<=0||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
-  await c.env.DB.prepare("UPDATE coupons SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();
-  return c.json({ok:true});
-});
-app.get("/api/coupons/validate",async c=>{
-  const user=await authenticate(c);if(user instanceof Response)return user;
-  const code=c.req.query("code")||"",scope=c.req.query("scope")||"product_purchase",amount=Number(c.req.query("amountUsdCents")||0);
-  if(!Number.isSafeInteger(amount)||amount<=0)return c.json({ok:false,error:"invalid_amount"},400);
-  const coupon=await c.env.DB.prepare("SELECT * FROM coupons WHERE code=? COLLATE NOCASE AND is_active=1").bind(code.trim()).first() as any;
-  if(!coupon)return c.json({ok:false,error:"invalid_coupon"},404);
-  if(coupon.applies_to!=="all"&&coupon.applies_to!==scope&&!(scope.startsWith("server")&&coupon.applies_to==="servers"))return c.json({ok:false,error:"scope_mismatch"},400);
-  if(coupon.expires_at&&Number(coupon.expires_at)<=Math.floor(Date.now()/1000)||coupon.max_uses!==null&&Number(coupon.used_count)>=Number(coupon.max_uses))return c.json({ok:false,error:"coupon_expired_or_exhausted"},409);
-  const used=await c.env.DB.prepare("SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id=? AND user_id=?").bind(Number(coupon.id),Number(user.id)).first() as any;
-  if(coupon.max_uses_per_user!==null&&Number(used?.count||0)>=Number(coupon.max_uses_per_user))return c.json({ok:false,error:"user_limit_reached"},409);
-  const discount=Math.min(amount,Number(coupon.discount_usd_cents||0)>0?Number(coupon.discount_usd_cents):Math.floor(amount*Number(coupon.discount_percent||0)/100));
-  return c.json({ok:true,discountUsdCents:discount,totalUsdCents:amount-discount});
-});
-
-app.get("/api/admin/telegram/webhook",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const response=await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/getWebhookInfo");
-  const data=await response.json().catch(()=>({})) as any;
-  if(!response.ok||!data.ok)return c.json({ok:false,error:data.description||"telegram_api_error"},502);
-  return c.json({ok:true,webhook:data.result});
-});
-app.post("/api/admin/telegram/webhook",async c=>{
-  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const base=(c.env.PUBLIC_BASE_URL||"").replace(/\/$/,"");
-  if(!base)return c.json({ok:false,error:"PUBLIC_BASE_URL_not_configured"},409);
-  const response=await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/setWebhook",{
-    method:"POST",headers:{"content-type":"application/json"},
-    body:JSON.stringify({url:base+"/api/telegram/webhook",secret_token:c.env.TELEGRAM_WEBHOOK_SECRET,allowed_updates:["message","callback_query"]})
-  });
-  const data=await response.json().catch(()=>({})) as any;
-  if(!response.ok||!data.ok)return c.json({ok:false,error:data.description||"telegram_api_error"},502);
-  await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/setMyCommands",{
-    method:"POST",headers:{"content-type":"application/json"},
-    body:JSON.stringify({commands:[{command:"start",description:"ورود به فروشگاه"},{command:"servers",description:"سرورهای من"},{command:"wallet",description:"موجودی کیف پول"},{command:"help",description:"راهنما"}]})
-  });
-  return c.json({ok:true,webhookUrl:base+"/api/telegram/webhook"});
 });
 
 app.post("/api/products/:id/checkout",async c=>{
