@@ -601,6 +601,38 @@ app.post("/api/admin/broadcast",async c=>{
   return c.json({ok:true,queued:result.meta.changes});
 });
 
+
+app.get("/api/admin/orders",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare(`SELECT o.*,u.telegram_id,u.username,p.title FROM orders o
+    JOIN users u ON u.id=o.user_id LEFT JOIN products p ON p.id=o.product_id
+    ORDER BY o.created_at DESC LIMIT 200`).all();
+  return c.json({ok:true,orders:rows.results});
+});
+app.post("/api/admin/orders/:id/deliver",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{deliveryNote?:string}>().catch(()=>({} as any));
+  const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND product_id IS NOT NULL AND status='paid'").bind(id).first<Record<string,unknown>>();
+  if(!order)return c.json({ok:false,error:"paid_manual_order_not_found"},404);
+  const note=String(b.deliveryNote||"").trim().slice(0,4000);if(!note)return c.json({ok:false,error:"delivery_note_required"},400);
+  const update=await c.env.DB.prepare("UPDATE orders SET status='delivered',delivery_note=?,delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=? AND status='paid'").bind(note,id).run();
+  if(!update.meta.changes)return c.json({ok:false,error:"order_already_processed"},409);
+  await notifyOwnerAndAdmins(c.env,Number(order.user_id),`سفارش شماره ${id} تحویل داده شد. جزئیات را در بخش سفارش‌ها مشاهده کنید.`);
+  return c.json({ok:true});
+});
+app.post("/api/admin/orders/:id/refund",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND status IN ('paid','delivered')").bind(id).first<Record<string,unknown>>();
+  if(!order)return c.json({ok:false,error:"refundable_order_not_found"},404);
+  const claimed=await c.env.DB.prepare("UPDATE orders SET status='refunded',updated_at=unixepoch() WHERE id=? AND status IN ('paid','delivered')").bind(id).run();
+  if(!claimed.meta.changes)return c.json({ok:false,error:"order_already_processed"},409);
+  await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(Number(order.wallet_amount_usd_cents||order.amount_usd_cents),Number(order.user_id)).run();
+  await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'admin_refund',?, 'بازپرداخت توسط ادمین' FROM users WHERE id=?")
+    .bind(Number(order.wallet_amount_usd_cents||order.amount_usd_cents),"refund-order-"+id,Number(order.user_id)).run();
+  await notifyOwnerAndAdmins(c.env,Number(order.user_id),`مبلغ سفارش شماره ${id} به کیف پول شما بازگردانده شد.`);
+  return c.json({ok:true});
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
