@@ -639,17 +639,18 @@ app.post("/api/products/:id/purchase",async c=>{
 });
 app.get("/api/orders",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const rows=await c.env.DB.prepare(`SELECT o.id,o.product_id,o.amount_usd_cents,o.status,o.quantity,o.created_at,o.delivered_at,p.title
-    FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id=? ORDER BY o.created_at DESC LIMIT 100`).bind(Number(user.id)).all();
+  const rows=await c.env.DB.prepare(`SELECT o.id,o.product_id,o.server_id,o.amount_usd_cents,o.status,o.quantity,o.created_at,o.delivered_at,o.delivery_note,p.title,s.name AS server_name
+    FROM orders o LEFT JOIN products p ON p.id=o.product_id LEFT JOIN servers s ON s.id=o.server_id WHERE o.user_id=? ORDER BY o.created_at DESC LIMIT 100`).bind(Number(user.id)).all();
   return c.json({ok:true,orders:rows.results});
 });
 app.get("/api/orders/:id/delivery",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,status,user_id FROM orders WHERE id=?").bind(id).first<{id:number;status:string;user_id:number}>();
+  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,status,user_id,delivery_note FROM orders WHERE id=?").bind(id).first<{id:number;status:string;user_id:number}>();
   if(!order||Number(order.user_id)!==Number(user.id))return c.json({ok:false,error:"order_not_found"},404);
   if(order.status!=="delivered")return c.json({ok:false,error:"not_delivered"},409);
   const rows=await c.env.DB.prepare("SELECT secret_payload FROM inventory_items WHERE order_id=? ORDER BY id").bind(id).all<{secret_payload:string}>();
   const delivery=[];for(const row of rows.results||[])delivery.push(await decryptSecret(row.secret_payload,c.env.ENCRYPTION_KEY));
+  if(order.delivery_note)delivery.push(String(order.delivery_note));
   return c.json({ok:true,delivery});
 });
 
