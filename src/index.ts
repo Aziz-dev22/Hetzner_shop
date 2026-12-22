@@ -966,7 +966,7 @@ app.post("/api/wallet/topups/crypto",async c=>{
       const payment=await createNowPayment(key,amountUsd,orderId,currency,"Wallet top-up #"+topupId);
       paymentId=payment.paymentId;details={payAddress:payment.payAddress,payAmount:payment.payAmount,payCurrency:payment.payCurrency};
     }
-    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,currency,status,checkout_url,payment_details,expires_at) VALUES(?,?,?,?,?,'USD','pending',?,?,?,?)")
+    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,currency,status,checkout_url,payment_details,expires_at) VALUES(?,?,?,?,?,'USD','pending',?,?,?)")
       .bind(Number(user.id),topupId,provider,paymentId,amount,checkoutUrl,JSON.stringify(details),Math.floor(Date.now()/1000)+3600).run();
     return c.json({ok:true,topupId,provider,paymentId,checkoutUrl,details,amountUsdCents:amount},201);
   }catch(e){
