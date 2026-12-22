@@ -249,7 +249,7 @@ app.post("/api/servers/purchase",async c=>{
 
 app.post("/api/servers/:id/renew",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number}>().catch(()=>({} as any));const days=Number(b.days);
+  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number;couponCode?:string}>().catch(()=>({} as any));const days=Number(b.days);
   if(!Number.isSafeInteger(id)||id<=0||![1,3,7,30].includes(days))return c.json({ok:false,error:"invalid_renewal"},400);
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
@@ -260,16 +260,29 @@ app.post("/api/servers/:id/renew",async c=>{
     catch(e){console.error("renewal_live_price_fallback_failed",e);}
   }
   if(monthly<=0)return c.json({ok:false,error:"renewal_price_unavailable"},409);
-  const amount=Math.ceil(monthly*days/30);
-  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
-    .bind(amount,Number(user.id),amount).run();
-  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);
+  const subtotal=Math.ceil(monthly*days/30);
+  const coupon=await reserveCoupon(c,b.couponCode,"server_renewal",Number(user.id),subtotal);
+  if(coupon.error)return c.json({ok:false,error:coupon.error},400);
+  const amount=Math.max(0,subtotal-coupon.discountUsdCents);
+  if(amount>0){
+    const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+      .bind(amount,Number(user.id),amount).run();
+    if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);}
+  }
   const oldExpiry=Number(s.expires_at||0),newExpiry=Math.max(oldExpiry,Math.floor(Date.now()/1000))+days*86400;
+  const order=await c.env.DB.prepare("INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days,coupon_id) VALUES(?,?,'completed','wallet',?,?,?) RETURNING id")
+    .bind(Number(user.id),amount,id,days,coupon.couponId).first<{id:number}>();
+  if(!order){
+    await releaseCoupon(c,coupon.couponId);
+    if(amount>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(amount,Number(user.id)).run();
+    return c.json({ok:false,error:"renewal_order_failed",refunded:true},500);
+  }
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
-    c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at) VALUES(?,?,?,?,?,'completed',unixepoch())").bind(id,Number(user.id),days,amount,"wallet"),
-    c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,`تمدید سرور ${s.name} به مدت ${days} روز`,Number(user.id))
+    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
+    c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at,order_id) VALUES(?,?,?,?,?,'completed',unixepoch(),?)").bind(id,Number(user.id),days,amount,"wallet",order.id),
+    ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,"تمدید سرور "+String(s.name)+" به مدت "+days+" روز",Number(user.id))]:[])
   ]);
+  await recordCoupon(c,coupon.couponId,Number(user.id),order.id);
   let powerOnWarning=null;
   try{if(s.provider_id)await (await getProviderClient(c,Number(s.provider_id))).serverAction(Number(s.hetzner_server_id),"poweron");}
   catch(e){powerOnWarning=e instanceof Error?e.message:"power_on_failed";}
