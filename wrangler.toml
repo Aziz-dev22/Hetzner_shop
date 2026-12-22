@@ -10,6 +10,7 @@ crons = ["* * * * *"]
 APP_ENV = "development"
 PUBLIC_BASE_URL = ""
 MINI_APP_URL = ""
+EMAIL_FROM = ""
 TELEGRAM_WEBHOOK_PATH = "/api/telegram/webhook"
 
 [assets]
