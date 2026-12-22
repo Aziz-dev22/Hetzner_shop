@@ -141,8 +141,20 @@ document.querySelector("#topup-submit").addEventListener("click",async()=>{
 });
 async function loadSupport(){
   const target=document.querySelector("#tickets");
-  try{const data=await api("/api/support/tickets");target.innerHTML=data.tickets.length?data.tickets.map(t=>card("تیکت #"+t.id,`<p>${esc(t.subject)}</p><p>وضعیت: ${esc(t.status)}</p>`)).join(""):"<p>تیکتی ثبت نشده است.</p>";}
-  catch(e){target.textContent=e.message;}
+  try{
+    const data=await api("/api/support/tickets");
+    target.innerHTML=data.tickets.length?data.tickets.map(t=>card("تیکت #"+t.id,`<p>${esc(t.subject)}</p><p>وضعیت: ${esc(t.status)}</p>`,`<button class="action ticket-view" data-id="${t.id}">مشاهده و پاسخ</button>`)).join(""):"<p>تیکتی ثبت نشده است.</p>";
+    target.querySelectorAll(".ticket-view").forEach(btn=>btn.onclick=async()=>{
+      try{
+        const id=btn.dataset.id,thread=await api("/api/support/tickets/"+id);
+        const transcript=thread.messages.map(m=>(m.is_admin?"پشتیبانی: ":"شما: ")+m.body).join("\\n\\n");
+        alert(transcript||"هنوز پاسخی ثبت نشده است.");
+        const message=prompt("برای ارسال پاسخ، پیام خود را بنویسید:");
+        if(message)await api("/api/support/tickets/"+id+"/reply",{method:"POST",body:JSON.stringify({message})});
+        loadSupport();
+      }catch(e){alert(e.message);}
+    });
+  }catch(e){target.textContent=e.message;}
 }
 document.querySelector("#ticket-submit").addEventListener("click",async()=>{
   const subject=document.querySelector("#ticket-subject").value,message=document.querySelector("#ticket-message").value;
