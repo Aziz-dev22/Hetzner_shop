@@ -1,0 +1,65 @@
+import type { AppEnv } from "./auth";
+
+type BotEnv = AppEnv & { PUBLIC_BASE_URL?: string; MINI_APP_URL?: string };
+async function telegramCall(token:string,method:string,body:unknown){
+  const response=await fetch(`https://api.telegram.org/bot${token}/${method}`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>({})) as {ok?:boolean;description?:string};
+  if(!response.ok||!data.ok)throw new Error(data.description||"Telegram API error");
+}
+async function send(token:string,chatId:string|number,text:string,replyMarkup?:unknown){
+  await telegramCall(token,"sendMessage",{chat_id:chatId,text,reply_markup:replyMarkup,disable_web_page_preview:true});
+}
+function mainKeyboard(url:string){
+  return {inline_keyboard:[[{text:"🛍 ورود به فروشگاه و پنل",web_app:{url}}],[{text:"🖥 سرورهای من",callback_data:"my_servers"},{text:"💰 کیف پول",callback_data:"my_wallet"}]]};
+}
+export async function processTelegramUpdate(env:BotEnv,update:Record<string,any>):Promise<void>{
+  const message=update.message||update.edited_message;
+  const callback=update.callback_query;
+  const from=message?.from||callback?.from;
+  const chatId=message?.chat?.id||callback?.message?.chat?.id;
+  if(!from?.id||!chatId)return;
+  const telegramId=String(from.id);
+  const adminIds=new Set((env.ADMIN_TELEGRAM_IDS||"").split(",").map(x=>x.trim()).filter(Boolean));
+  const role=adminIds.has(telegramId)?"admin":"customer";
+  await env.DB.prepare(`INSERT INTO users(telegram_id,username,first_name,last_name,role,updated_at)
+    VALUES(?,?,?,?,?,unixepoch()) ON CONFLICT(telegram_id) DO UPDATE SET
+    username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,
+    role=CASE WHEN excluded.role='admin' THEN 'admin' ELSE users.role END,updated_at=unixepoch()`)
+    .bind(telegramId,typeof from.username==="string"?from.username:null,String(from.first_name||""),String(from.last_name||""),role).run();
+  const user=await env.DB.prepare("SELECT id,role,wallet_balance_usd_cents,is_blocked FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string;wallet_balance_usd_cents:number;is_blocked:number}>();
+  if(!user||user.is_blocked)return;
+  if(callback){
+    const data=String(callback.data||"");
+    await telegramCall(env.BOT_TOKEN,"answerCallbackQuery",{callback_query_id:callback.id});
+    if(data==="my_wallet"){
+      await send(env.BOT_TOKEN,chatId,`موجودی کیف پول شما: $${(user.wallet_balance_usd_cents/100).toFixed(2)}`);
+      return;
+    }
+    if(data==="my_servers"){
+      const rows=await env.DB.prepare("SELECT name,ipv4,status,expires_at FROM servers WHERE owner_user_id=? AND status!='deleted' ORDER BY id DESC LIMIT 20").bind(user.id).all<{name:string;ipv4:string|null;status:string;expires_at:number|null}>();
+      const lines=(rows.results||[]).map(s=>`• ${s.name} | ${s.ipv4||"IP در حال تخصیص"} | ${s.status}`).join("\n");
+      await send(env.BOT_TOKEN,chatId,lines||"هنوز سروری به حساب شما اختصاص داده نشده است.");
+      return;
+    }
+    return;
+  }
+  const text=String(message?.text||"").trim();
+  const command=text.split(/\s+/)[0].split("@")[0].toLowerCase();
+  const appUrl=env.MINI_APP_URL||env.PUBLIC_BASE_URL||"";
+  if(command==="/start"||command==="/menu"){
+    if(!appUrl){await send(env.BOT_TOKEN,chatId,"خوش آمدید. آدرس Mini App هنوز توسط مدیر تنظیم نشده است.");return;}
+    await send(env.BOT_TOKEN,chatId,"به فروشگاه و پنل مدیریت خوش آمدید. برای ادامه دکمه زیر را بزنید.",mainKeyboard(appUrl));
+  }else if(command==="/wallet"){
+    await send(env.BOT_TOKEN,chatId,`موجودی کیف پول شما: $${(user.wallet_balance_usd_cents/100).toFixed(2)}`);
+  }else if(command==="/servers"){
+    const rows=await env.DB.prepare("SELECT name,ipv4,status,expires_at FROM servers WHERE owner_user_id=? AND status!='deleted' ORDER BY id DESC LIMIT 20").bind(user.id).all<{name:string;ipv4:string|null;status:string;expires_at:number|null}>();
+    const lines=(rows.results||[]).map(s=>`• ${s.name} | ${s.ipv4||"IP در حال تخصیص"} | ${s.status}`).join("\n");
+    await send(env.BOT_TOKEN,chatId,lines||"هنوز سروری به حساب شما اختصاص داده نشده است.");
+  }else if(command==="/admin"&&user.role==="admin"){
+    await send(env.BOT_TOKEN,chatId,"منوی مدیریت در Mini App در دسترس است.",appUrl?mainKeyboard(appUrl):undefined);
+  }else if(command==="/help"){
+    await send(env.BOT_TOKEN,chatId,"دستورها:\n/start یا /menu — ورود به فروشگاه\n/servers — سرورهای من\n/wallet — موجودی کیف پول\n/help — راهنما");
+  }else if(text){
+    await send(env.BOT_TOKEN,chatId,"برای استفاده از امکانات فروشگاه و مدیریت، /start را بزنید.");
+  }
+}
