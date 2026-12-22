@@ -3,7 +3,7 @@ export type NowPayment = { paymentId:string; payAddress:string; payAmount:string
 const JSON_HEADERS={"content-type":"application/json","accept":"application/json"};
 
 async function readJson(response:Response):Promise<any>{
-  const data=await response.json().catch(()=>({}));
+  const data=await response.json().catch(()=>({})) as any;
   if(!response.ok)throw new Error(String(data.message||data.error||response.statusText));
   return data;
 }
