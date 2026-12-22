@@ -137,6 +137,14 @@ app.post("/api/auth/telegram", async c => {
   if("error" in result)return c.json({ok:false,error:result.error},401);
   return c.json({ok:true,user:result.user});
 });
+app.post("/api/account/language",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{languageCode?:string}>().catch(()=>({} as any));
+  const language=b.languageCode==="en"?"en":b.languageCode==="fa"?"fa":null;
+  if(!language)return c.json({ok:false,error:"invalid_language"},400);
+  await c.env.DB.prepare("UPDATE users SET language_code=?,updated_at=unixepoch() WHERE id=?").bind(language,Number(user.id)).run();
+  return c.json({ok:true,languageCode:language});
+});
 app.get("/api/me",async c=>{const u=await authenticate(c);if(u instanceof Response)return u;return c.json({ok:true,user:u});});
 app.get("/api/categories",async c=>{
   const rows=await c.env.DB.prepare("SELECT id,name,slug,sort_order FROM product_categories WHERE is_active=1 ORDER BY sort_order,name").all();
