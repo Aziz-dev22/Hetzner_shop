@@ -17,12 +17,13 @@ export async function resolveTelegramUser(db: D1Database, initData: string, toke
   const adminIds = new Set(admins.split(",").map(x => x.trim()).filter(Boolean));
   const role = adminIds.has(telegramId) ? "admin" : "customer";
   await db.prepare(`
-    INSERT INTO users (telegram_id, username, first_name, last_name, role, updated_at)
-    VALUES (?, ?, ?, ?, ?, unixepoch())
+    INSERT INTO users (telegram_id, username, first_name, last_name, role, language_code, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, unixepoch())
     ON CONFLICT(telegram_id) DO UPDATE SET
       username=excluded.username, first_name=excluded.first_name,
       last_name=excluded.last_name,
       role=excluded.role,
+      language_code=CASE WHEN users.language_locked=0 THEN excluded.language_code ELSE users.language_code END,
       updated_at=unixepoch()
   `).bind(
     telegramId,
@@ -30,6 +31,7 @@ export async function resolveTelegramUser(db: D1Database, initData: string, toke
     typeof u.first_name === "string" ? u.first_name : "",
     typeof u.last_name === "string" ? u.last_name : "",
     role,
+    typeof u.language_code === "string" && u.language_code.toLowerCase().startsWith("en") ? "en" : "fa",
   ).run();
   const user = await db.prepare("SELECT id,telegram_id,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked,email,language_code FROM users WHERE telegram_id=?")
     .bind(telegramId).first<Record<string, unknown>>();
