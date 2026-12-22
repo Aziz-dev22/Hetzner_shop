@@ -199,6 +199,7 @@ CREATE TABLE admin_settings (
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
+CREATE UNIQUE INDEX idx_servers_provider_external_id ON servers(provider_id,hetzner_server_id);
 CREATE INDEX idx_provider_sales ON providers(sales_enabled,is_active,priority);
 CREATE INDEX idx_plan_active ON plans(is_active,provider_id);
 CREATE INDEX idx_payments_status ON payments(status,created_at);
