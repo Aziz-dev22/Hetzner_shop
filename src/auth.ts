@@ -31,7 +31,7 @@ export async function resolveTelegramUser(db: D1Database, initData: string, toke
     typeof u.last_name === "string" ? u.last_name : "",
     role,
   ).run();
-  const user = await db.prepare("SELECT id,telegram_id,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked FROM users WHERE telegram_id=?")
+  const user = await db.prepare("SELECT id,telegram_id,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked,email,language_code FROM users WHERE telegram_id=?")
     .bind(telegramId).first<Record<string, unknown>>();
   if (!user || user.is_blocked) return { error: "user_blocked" } as const;
   return { user } as const;
