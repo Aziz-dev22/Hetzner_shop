@@ -1,4 +1,4 @@
-# Baluch Market — Serverless Telegram Shop
+# Hetzner Shop — Serverless Telegram Shop
 
 An isolated serverless rewrite of the existing Hetzner shop. This repository does **not** modify the production repository `Aziz-dev22/Server_shop`.
 
@@ -24,14 +24,14 @@ An isolated serverless rewrite of the existing Hetzner shop. This repository doe
    TELEGRAM_WEBHOOK_SECRET=a_long_random_secret
    ADMIN_TELEGRAM_IDS=123456789
    ENCRYPTION_KEY=at_least_32_random_characters
-RESEND_API_KEY=your_resend_api_key
+   RESEND_API_KEY=your_resend_api_key
    ```
 5. Run `npm run dev`.
 
 ## Cloudflare deployment
 
 1. Authenticate Wrangler: `npx wrangler login`.
-2. Create D1: `npx wrangler d1 create baluch-market-db`.
+2. Create D1: `npx wrangler d1 create hetzner-shop-db`.
 3. Copy the returned database ID into `wrangler.toml` in place of the placeholder.
 4. Set Worker secrets:
    ```sh
