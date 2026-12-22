@@ -454,20 +454,21 @@ app.post("/api/admin/products/:id/inventory",async c=>{
 });
 app.post("/api/products/:id/purchase",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number}>().catch(()=>({} as any));const quantity=Number(b.quantity||1);
+  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number;couponCode?:string}>().catch(()=>({} as any));const quantity=Number(b.quantity||1);
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10)return c.json({ok:false,error:"invalid_order"},400);
   const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
   if(!p)return c.json({ok:false,error:"product_unavailable"},404);
   if(Number(p.stock)<quantity)return c.json({ok:false,error:"out_of_stock"},409);
-  const total=Number(p.price_usd_cents)*quantity;
+  const subtotal=Number(p.price_usd_cents)*quantity;
+  const coupon=await reserveCoupon(c,b.couponCode,"product_purchase",Number(user.id),subtotal);
+  if(coupon.error)return c.json({ok:false,error:coupon.error},400);
+  const total=Math.max(0,subtotal-coupon.discountUsdCents);
   let reservedItems:Array<{id:number;secret_payload:string}>=[];
   if(p.delivery_method==="automatic"){
     const rows=await c.env.DB.prepare("SELECT id,secret_payload FROM inventory_items WHERE product_id=? AND status='available' ORDER BY id LIMIT ?").bind(id,quantity).all<{id:number;secret_payload:string}>();
     reservedItems=rows.results||[];if(reservedItems.length!==quantity)return c.json({ok:false,error:"inventory_out_of_sync"},409);
   }
-  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
-    .bind(total,Number(user.id),total).run();
-  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:total},402);
+  if(total>0){const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?").bind(total,Number(user.id),total).run();if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:total},402);}}
   const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity) VALUES(?,?,?,'paid','wallet',?) RETURNING id")
     .bind(Number(user.id),id,total,quantity).first<{id:number}>();
   if(!order){
