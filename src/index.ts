@@ -3,7 +3,7 @@ import { resolveTelegramUser, type AppEnv } from "./auth";
 import { encryptSecret, decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
 import { calculateMonthlyPriceUsdCents } from "./pricing";
-import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
+import { runScheduledJobs, notifyOwnerAndAdmins, completeServerOrder } from "./jobs";
 import { createOxaInvoice, createNowPayment, getLiveUsdtTomanRate, createZarinpalRequest, verifyZarinpal } from "./payments";
 import { processTelegramUpdate } from "./bot";
 
