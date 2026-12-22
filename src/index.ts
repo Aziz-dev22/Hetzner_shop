@@ -545,11 +545,6 @@ app.post("/api/admin/wallet-topups/:id/resolve",async c=>{
     const claimed=await c.env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=?,reviewed_at=unixepoch() WHERE id=? AND status='pending'")
       .bind(String(b.note||"").slice(0,500),id).run();
     if(!claimed.meta.changes)return c.json({ok:false,error:"topup_already_processed"},409);
-    await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(Number(topup.amount_usd_cents),Number(topup.user_id)),
-      c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'manual_topup',?, 'تأیید شارژ دستی' FROM users WHERE id=?")
-        .bind(Number(topup.amount_usd_cents),"topup-"+id,Number(topup.user_id))
-    ]);
   }else{
     await c.env.DB.prepare("UPDATE wallet_topups SET status='rejected',admin_note=?,reviewed_at=unixepoch() WHERE id=? AND status='pending'").bind(String(b.note||"").slice(0,500),id).run();
   }
