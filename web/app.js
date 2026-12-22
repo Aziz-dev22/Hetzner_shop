@@ -260,4 +260,4 @@ async function start(){
   }
   showEmailLogin();
 }
-;
+start();
