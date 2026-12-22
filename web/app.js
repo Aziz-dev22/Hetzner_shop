@@ -36,7 +36,7 @@ async function loadPlans(){
 }
 async function loadProducts(){
   const target=document.querySelector("#products");target.innerHTML="<p>در حال دریافت محصولات…</p>";
-  try{const data=await api("/api/products");target.innerHTML=data.products.length?data.products.map(p=>card(esc(p.title),`<p>${esc(p.description)}</p><strong>${money(p.price_usd_cents)}</strong><p>موجودی: ${esc(p.stock)}</p>`)).join(""):"<p>فعلاً محصول فعالی وجود ندارد.</p>";}
+  try{const data=await api("/api/products");target.innerHTML=data.products.length?data.products.map(p=>card(esc(p.title),`<p>${esc(p.description)}</p><strong>${money(p.price_usd_cents)}</strong><p>موجودی: ${esc(p.stock)}</p><label>تعداد <select class="product-qty" data-product="${p.id}"><option>1</option><option>2</option><option>3</option></select></label>`,`<button class="action buy-product" data-product="${p.id}">خرید با کیف پول</button>`)).join(""):"<p>فعلاً محصول فعالی وجود ندارد.</p>";target.querySelectorAll(".buy-product").forEach(btn=>btn.addEventListener("click",async()=>{const id=btn.dataset.product;const quantity=Number(target.querySelector(`.product-qty[data-product="${id}"]`).value);if(!confirm("خرید محصول از کیف پول انجام شود؟"))return;btn.disabled=true;try{const result=await api("/api/products/"+id+"/purchase",{method:"POST",body:JSON.stringify({quantity})});alert(result.status==="delivered"?"تحویل خودکار:\n"+result.delivery.join("\n"):"سفارش ثبت شد و منتظر تحویل ادمین است.");const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);}catch(e){alert(e.message);}finally{btn.disabled=false;}}));}
   catch(e){target.textContent=e.message;}
 }
 async function loadServers(){
