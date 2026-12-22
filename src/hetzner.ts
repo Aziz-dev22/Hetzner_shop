@@ -53,8 +53,9 @@ export class HetznerClient {
     await this.request(`/servers/${id}/actions/rebuild`, { method: "POST", body: JSON.stringify({ image }) });
   }
 
-  async createServer(input: { name: string; server_type: string; image: string; location: string; }): Promise<HetznerServer> {
-    const result = await this.request<{ server: HetznerServer }>("/servers", { method: "POST", body: JSON.stringify({ ...input, start_after_create: true }) });
+  async createServer(input: { name: string; server_type: string; image: string; location: string; include_ipv6?: boolean; }): Promise<HetznerServer> {
+    const { include_ipv6, ...serverInput } = input;
+    const result = await this.request<{ server: HetznerServer }>("/servers", { method: "POST", body: JSON.stringify({ ...serverInput, public_net: { enable_ipv4: true, enable_ipv6: include_ipv6 === true }, start_after_create: true }) });
     return result.server;
   }
 
