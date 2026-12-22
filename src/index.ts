@@ -441,7 +441,14 @@ app.post("/api/admin/servers/:id/expiry-adjust",async c=>{
     await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(s.owner_user_id)).run();
     await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'admin_expiry_adjustment',? FROM users WHERE id=?").bind(amount,`تغییر مهلت سرور ${s.name}`,Number(s.owner_user_id)).run();
   }
-  await c.env.DB.prepare("UPDATE servers SET expires_at=?,updated_at=unixepoch() WHERE id=?").bind(expiry,id).run();
+  if(expiry>Math.floor(Date.now()/1000)){
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE servers SET expires_at=?,pending_admin_action=NULL,admin_reactivated=0,expiry_warning_sent_at=NULL,updated_at=unixepoch() WHERE id=?").bind(expiry,id),
+      c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Dismissed after administrator extended server expiry',completed_at=unixepoch() WHERE server_id=? AND status='pending' AND action='review_delete'").bind(id)
+    ]);
+  }else{
+    await c.env.DB.prepare("UPDATE servers SET expires_at=?,updated_at=unixepoch() WHERE id=?").bind(expiry,id).run();
+  }
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_expiry_adjusted','server',?,?)").bind(Number(admin.id),String(id),`${b.direction} ${days} days; wallet=${!!b.settleWallet}`).run();
   return c.json({ok:true,expiresAt:expiry,walletDeltaUsdCents:b.settleWallet?amount:0});
 });
@@ -452,7 +459,7 @@ app.post("/api/admin/servers/:id/transfer",async c=>{
   const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^[0-9]{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
   await c.env.DB.prepare("INSERT OR IGNORE INTO users(telegram_id,first_name,role,updated_at) VALUES(?,'','customer',unixepoch())").bind(telegramId).run();
   const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string}>();if(!target)return c.json({ok:false,error:"user_create_failed"},500);
-  const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=?,updated_at=unixepoch() WHERE id=?").bind(target.id,target.role==="admin"?1:0,id).run();
+  const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=?,admin_reactivated=0,updated_at=unixepoch() WHERE id=?").bind(target.id,target.role==="admin"?1:0,id).run();
   if(!update.meta.changes)return c.json({ok:false,error:"server_not_found"},404);
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_owner_transferred','server',?,?)").bind(Number(admin.id),String(id),`new owner user_id=${target.id}`).run();
   return c.json({ok:true,newOwnerUserId:target.id});
@@ -509,7 +516,11 @@ app.post("/api/admin/server-actions/:id/resolve",async c=>{
     catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"delete_failed"},502);}
     await c.env.DB.prepare("UPDATE servers SET status='deleted',pending_admin_action=NULL,updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
   }else{
-    await c.env.DB.prepare("UPDATE servers SET pending_admin_action=NULL,updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
+    await c.env.DB.prepare(`UPDATE servers SET pending_admin_action=CASE
+      WHEN ?='review_delete' AND pending_admin_action IN ('expiry_review','quota_limit_review') THEN NULL
+      WHEN ?='delete' AND pending_admin_action='delete_request' THEN NULL
+      ELSE pending_admin_action END,updated_at=unixepoch() WHERE id=?`)
+      .bind(String(action.action),String(action.action),Number(s.id)).run();
   }
   await c.env.DB.prepare("UPDATE server_actions SET status=?,details=?,completed_at=unixepoch() WHERE id=?")
     .bind(b.decision==="delete"?"approved":"dismissed",`Resolved by admin ${admin.telegram_id}`,actionId).run();
