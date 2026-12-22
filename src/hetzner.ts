@@ -59,8 +59,8 @@ export class HetznerClient {
   }
 
   async getServerType(name: string): Promise<any> {
-    const result = await this.request<{ server_type: any }>(`/server_types/${encodeURIComponent(name)}`);
-    return result.server_type;
+    const types = await this.listServerTypes() as Array<{ name?: string }>;
+    return types.find((item) => item.name === name) || null;
   }
 
   async listServerTypes(): Promise<unknown[]> {
