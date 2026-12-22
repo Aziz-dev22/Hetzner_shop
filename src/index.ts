@@ -400,7 +400,8 @@ app.post("/api/admin/servers/:id/transfer",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({} as any));
   const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^\\d{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
-  const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string}>();if(!target)return c.json({ok:false,error:"user_not_found_or_not_started_bot"},404);
+  await c.env.DB.prepare("INSERT OR IGNORE INTO users(telegram_id,first_name,role,updated_at) VALUES(?,'','customer',unixepoch())").bind(telegramId).run();
+  const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string}>();if(!target)return c.json({ok:false,error:"user_create_failed"},500);
   const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=?,updated_at=unixepoch() WHERE id=?").bind(target.id,target.role==="admin"?1:0,id).run();
   if(!update.meta.changes)return c.json({ok:false,error:"server_not_found"},404);
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_owner_transferred','server',?,?)").bind(Number(admin.id),String(id),`new owner user_id=${target.id}`).run();
