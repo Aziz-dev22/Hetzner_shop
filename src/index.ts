@@ -749,8 +749,8 @@ app.post("/api/wallet/topups/crypto",async c=>{
       const payment=await createNowPayment(key,amountUsd,orderId,currency,"Wallet top-up #"+topupId);
       paymentId=payment.paymentId;details={payAddress:payment.payAddress,payAmount:payment.payAmount,payCurrency:payment.payCurrency};
     }
-    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,currency,status,checkout_url,payment_details) VALUES(?,?,?,?,?,'USD','pending',?,?)")
-      .bind(Number(user.id),topupId,provider,paymentId,amount,checkoutUrl,JSON.stringify(details)).run();
+    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,currency,status,checkout_url,payment_details,expires_at) VALUES(?,?,?,?,?,'USD','pending',?,?,?,?)")
+      .bind(Number(user.id),topupId,provider,paymentId,amount,checkoutUrl,JSON.stringify(details),Math.floor(Date.now()/1000)+3600).run();
     return c.json({ok:true,topupId,provider,paymentId,checkoutUrl,details,amountUsdCents:amount},201);
   }catch(e){
     await c.env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=?").bind(e instanceof Error?e.message:"payment_create_failed",topupId).run();
@@ -772,8 +772,8 @@ app.post("/api/wallet/topups/zarinpal",async c=>{
     const sandbox=(await getGatewayFlag(c,"gateway_zarinpal_sandbox"))==="1";
     const payment=await createZarinpalRequest(merchant,amountToman,base+"/api/payments/zarinpal/callback?topupId="+topupId,"شارژ کیف پول #"+topupId,sandbox);
     const details={amountToman,amountRial:payment.amountRial,rate,authority:payment.authority};
-    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,amount_local,currency,status,checkout_url,payment_details) VALUES(?,?,'zarinpal',?,?,?,'IRR','pending',?,?)")
-      .bind(Number(user.id),topupId,payment.authority,amount,payment.amountRial,payment.paymentUrl,JSON.stringify(details)).run();
+    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,amount_local,currency,status,checkout_url,payment_details,expires_at) VALUES(?,?,'zarinpal',?,?,?,'IRR','pending',?,?,?)")
+      .bind(Number(user.id),topupId,payment.authority,amount,payment.amountRial,payment.paymentUrl,JSON.stringify(details),Math.floor(Date.now()/1000)+3600).run();
     return c.json({ok:true,topupId,checkoutUrl:payment.paymentUrl,amountToman,rate},201);
   }catch(e){
     await c.env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=?").bind(e instanceof Error?e.message:"zarinpal_request_failed",topupId).run();
