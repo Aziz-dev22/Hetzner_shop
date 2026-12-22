@@ -5,8 +5,9 @@ import { HetznerClient } from "./hetzner";
 import { calculateMonthlyPriceUsdCents } from "./pricing";
 import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
 import { createOxaInvoice, createNowPayment, getLiveUsdtTomanRate, createZarinpalRequest, verifyZarinpal } from "./payments";
+import { processTelegramUpdate } from "./bot";
 
-type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; PUBLIC_BASE_URL?: string };
+type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; PUBLIC_BASE_URL?: string; MINI_APP_URL?: string };
 type SessionUser = Record<string, unknown>;
 function nowToken(){ return crypto.randomUUID().replace(/-/g,"").slice(0,8); }
 const app = new Hono<{ Bindings: Bindings; Variables: { user: SessionUser } }>();
@@ -877,7 +878,15 @@ app.get("/api/coupons/validate",async c=>{
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
-  return c.json({ok:true});
+  const eventId=String((update as any).update_id??crypto.randomUUID());
+  const inserted=await c.env.DB.prepare("INSERT OR IGNORE INTO webhook_events(provider,event_id) VALUES('telegram',?)").bind(eventId).run();
+  if(!inserted.meta.changes)return c.json({ok:true,duplicate:true});
+  try{await processTelegramUpdate(c.env,update as Record<string,any>);return c.json({ok:true});}
+  catch(error){
+    await c.env.DB.prepare("DELETE FROM webhook_events WHERE provider='telegram' AND event_id=?").bind(eventId).run();
+    console.error("telegram_update_failed",error);
+    return c.json({ok:false,error:"update_processing_failed"},500);
+  }
 });
 app.notFound(c=>c.json({ok:false,error:"not_found"},404));
 app.onError((error,c)=>{console.error("request_failed",error);return c.json({ok:false,error:"internal_error"},500);});
