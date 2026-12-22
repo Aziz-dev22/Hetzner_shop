@@ -920,15 +920,31 @@ app.post("/api/admin/orders/:id/deliver",async c=>{
 });
 app.post("/api/admin/orders/:id/refund",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND status IN ('paid','delivered')").bind(id).first<Record<string,unknown>>();
+  const id=Number(c.req.param("id"));
+  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_order_id"},400);
+  const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND status IN ('paid','delivered')").bind(id).first<Record<string,unknown>>();
   if(!order)return c.json({ok:false,error:"refundable_order_not_found"},404);
+
+  // This endpoint credits the customer's wallet; it does not issue refunds through payment gateways.
+  const walletRefund=order.payment_provider==="wallet"
+    ? Number(order.amount_usd_cents||0)
+    : Number(order.wallet_amount_usd_cents||0);
+  const externalAmount=Number(order.external_amount_usd_cents||0);
+  if(externalAmount>0||walletRefund<=0){
+    return c.json({ok:false,error:"external_refund_requires_gateway",message:"این سفارش تماماً از کیف پول پرداخت نشده است؛ بازپرداخت درگاه باید جداگانه انجام شود."},409);
+  }
+
   const claimed=await c.env.DB.prepare("UPDATE orders SET status='refunded',updated_at=unixepoch() WHERE id=? AND status IN ('paid','delivered')").bind(id).run();
   if(!claimed.meta.changes)return c.json({ok:false,error:"order_already_processed"},409);
-  await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(Number(order.wallet_amount_usd_cents||order.amount_usd_cents),Number(order.user_id)).run();
-  await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'admin_refund',?, 'بازپرداخت توسط ادمین' FROM users WHERE id=?")
-    .bind(Number(order.wallet_amount_usd_cents||order.amount_usd_cents),"refund-order-"+id,Number(order.user_id)).run();
-  await notifyOwnerAndAdmins(c.env,Number(order.user_id),`مبلغ سفارش شماره ${id} به کیف پول شما بازگردانده شد.`);
-  return c.json({ok:true});
+  const credited=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(walletRefund,Number(order.user_id)).run();
+  if(!credited.meta.changes){
+    await c.env.DB.prepare("UPDATE orders SET status=? ,updated_at=unixepoch() WHERE id=? AND status='refunded'").bind(String(order.status),id).run();
+    return c.json({ok:false,error:"refund_user_not_found"},404);
+  }
+  await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'admin_refund',?, 'بازپرداخت سفارش پرداخت‌شده از کیف پول' FROM users WHERE id=?")
+    .bind(walletRefund,"refund-order-"+id,Number(order.user_id)).run();
+  await notifyOwnerAndAdmins(c.env,Number(order.user_id),`مبلغ ${(walletRefund/100).toFixed(2)} دلار سفارش شماره ${id} به کیف پول شما بازگردانده شد.`);
+  return c.json({ok:true,refundedUsdCents:walletRefund,refundMethod:"wallet"});
 });
 
 
