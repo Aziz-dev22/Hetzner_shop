@@ -53,6 +53,16 @@ export class HetznerClient {
     await this.request(`/servers/${id}/actions/rebuild`, { method: "POST", body: JSON.stringify({ image }) });
   }
 
+  async createServer(input: { name: string; server_type: string; image: string; location: string; }): Promise<HetznerServer> {
+    const result = await this.request<{ server: HetznerServer }>("/servers", { method: "POST", body: JSON.stringify({ ...input, start_after_create: true }) });
+    return result.server;
+  }
+
+  async getServerType(name: string): Promise<any> {
+    const result = await this.request<{ server_type: any }>(`/server_types/${encodeURIComponent(name)}`);
+    return result.server_type;
+  }
+
   async listServerTypes(): Promise<unknown[]> {
     const result = await this.request<{ server_types: unknown[] }>("/server_types?per_page=50");
     return result.server_types || [];
