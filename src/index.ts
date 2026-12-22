@@ -491,7 +491,8 @@ app.post("/api/products/:id/purchase",async c=>{
     const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,is_active=CASE WHEN stock-?<=0 THEN 0 ELSE is_active END,updated_at=unixepoch() WHERE id=? AND stock>=?")
       .bind(quantity,quantity,id,quantity).run();
     if(!stock.meta.changes){
-      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();
+      await releaseCoupon(c,coupon.couponId);
+      if(total>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_refund',?,'Refund after stock conflict' FROM users WHERE id=?").bind(total,"order-"+order.id,Number(user.id)).run();}
       await c.env.DB.prepare("UPDATE orders SET status='stock_issue' WHERE id=?").bind(order.id).run();
       return c.json({ok:false,error:"out_of_stock",refunded:true},409);
     }
