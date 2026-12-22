@@ -236,7 +236,7 @@ app.post("/api/servers/purchase",async c=>{
         .bind(Number(user.id),amount,Number(plan.provider_id),String(server.id),days,coupon.couponId),
       ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase',? FROM users WHERE id=?").bind(-amount,"خرید سرور "+server.name,Number(user.id))]:[])
     ]);
-    const orderId=Number(batch[1]?.meta?.last_row_id||0);await recordCoupon(c,coupon.couponId,Number(user.id),orderId);
+    const orderRow=await c.env.DB.prepare("SELECT id FROM orders WHERE server_id=(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?) ORDER BY id DESC LIMIT 1").bind(Number(plan.provider_id),String(server.id)).first() as {id:number}|null;await recordCoupon(c,coupon.couponId,Number(user.id),Number(orderRow?.id||0));
     await notifyOwnerAndAdmins(c.env,Number(user.id),`✅ سرور ${server.name} ساخته شد. IP: ${server.public_net?.ipv4?.ip||"در حال تخصیص"}`);
     return c.json({ok:true,server:{id:server.id,name:server.name,ipv4:server.public_net?.ipv4?.ip||null,ipv6:server.public_net?.ipv6?.ip||null,status:server.status},amountUsdCents:amount,days});
   }catch(e){
