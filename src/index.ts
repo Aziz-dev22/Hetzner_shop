@@ -469,12 +469,9 @@ app.post("/api/products/:id/purchase",async c=>{
     reservedItems=rows.results||[];if(reservedItems.length!==quantity)return c.json({ok:false,error:"inventory_out_of_sync"},409);
   }
   if(total>0){const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?").bind(total,Number(user.id),total).run();if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:total},402);}}
-  const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity) VALUES(?,?,?,'paid','wallet',?) RETURNING id")
-    .bind(Number(user.id),id,total,quantity).first<{id:number}>();
-  if(!order){
-    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();
-    return c.json({ok:false,error:"order_create_failed",refunded:true},500);
-  }
+  const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity,coupon_id) VALUES(?,?,?,'paid','wallet',?,?) RETURNING id")
+    .bind(Number(user.id),id,total,quantity,coupon.couponId).first<{id:number}>();
+  if(!order){await releaseCoupon(c,coupon.couponId);if(total>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();return c.json({ok:false,error:"order_create_failed",refunded:true},500);}
   if(p.delivery_method==="automatic"){
     let ok=true;
     for(const item of reservedItems){
