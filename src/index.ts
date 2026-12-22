@@ -517,6 +517,88 @@ app.post("/api/admin/servers/purchase",async c=>{
   }
 });
 
+
+app.post("/api/wallet/topups/manual",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{amountUsdCents?:number;receiptUrl?:string}>().catch(()=>({} as any));
+  const amount=Number(b.amountUsdCents),receipt=String(b.receiptUrl||"").trim();
+  if(!Number.isSafeInteger(amount)||amount<100||amount>100000000||!receipt||receipt.length>1000)return c.json({ok:false,error:"invalid_topup"},400);
+  const r=await c.env.DB.prepare("INSERT INTO wallet_topups(user_id,amount_usd_cents,method,status,receipt_url) VALUES(?,?,'manual','pending',?)")
+    .bind(Number(user.id),amount,receipt).run();
+  await notifyOwnerAndAdmins(c.env,Number(user.id),`درخواست شارژ دستی به مبلغ ${(amount/100).toFixed(2)} دلار ثبت شد و پس از بررسی ادمین اعمال می‌شود.`);
+  return c.json({ok:true,topupId:r.meta.last_row_id,status:"pending"},201);
+});
+app.get("/api/admin/wallet-topups",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare(`SELECT t.*,u.telegram_id,u.username,u.first_name FROM wallet_topups t JOIN users u ON u.id=t.user_id
+    WHERE t.status='pending' ORDER BY t.created_at ASC LIMIT 100`).all();
+  return c.json({ok:true,topups:rows.results});
+});
+app.post("/api/admin/wallet-topups/:id/resolve",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{decision?:"approve"|"reject";note?:string}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0||!["approve","reject"].includes(b.decision||""))return c.json({ok:false,error:"invalid_request"},400);
+  const topup=await c.env.DB.prepare("SELECT * FROM wallet_topups WHERE id=? AND status='pending'").bind(id).first<Record<string,unknown>>();
+  if(!topup)return c.json({ok:false,error:"topup_not_found"},404);
+  if(b.decision==="approve"){
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(Number(topup.amount_usd_cents),Number(topup.user_id)),
+      c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'manual_topup',?, 'تأیید شارژ دستی' FROM users WHERE id=?")
+        .bind(Number(topup.amount_usd_cents),"topup-"+id,Number(topup.user_id)),
+      c.env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=?,reviewed_at=unixepoch() WHERE id=? AND status='pending'").bind(String(b.note||"").slice(0,500),id)
+    ]);
+  }else{
+    await c.env.DB.prepare("UPDATE wallet_topups SET status='rejected',admin_note=?,reviewed_at=unixepoch() WHERE id=? AND status='pending'").bind(String(b.note||"").slice(0,500),id).run();
+  }
+  await notifyOwnerAndAdmins(c.env,Number(topup.user_id),b.decision==="approve"?"درخواست شارژ کیف پول شما تأیید شد.":"درخواست شارژ کیف پول شما رد شد.");
+  return c.json({ok:true});
+});
+
+app.post("/api/support/tickets",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{subject?:string;message?:string}>().catch(()=>({} as any));
+  const subject=String(b.subject||"پشتیبانی").trim().slice(0,120),message=String(b.message||"").trim();
+  if(!message||message.length>5000)return c.json({ok:false,error:"message_required"},400);
+  const r=await c.env.DB.prepare("INSERT INTO support_tickets(user_id,subject,status) VALUES(?,?,'open')").bind(Number(user.id),subject).run();
+  await c.env.DB.prepare("INSERT INTO support_messages(ticket_id,sender_user_id,is_admin,body) VALUES(?,?,0,?)").bind(Number(r.meta.last_row_id),Number(user.id),message).run();
+  await notifyOwnerAndAdmins(c.env,Number(user.id),`تیکت پشتیبانی جدید با شماره ${r.meta.last_row_id} ثبت شد.`);
+  return c.json({ok:true,ticketId:r.meta.last_row_id},201);
+});
+app.get("/api/support/tickets",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const rows=user.role==="admin"
+    ? await c.env.DB.prepare("SELECT t.*,u.telegram_id,u.username FROM support_tickets t JOIN users u ON u.id=t.user_id ORDER BY t.updated_at DESC LIMIT 100").all()
+    : await c.env.DB.prepare("SELECT * FROM support_tickets WHERE user_id=? ORDER BY updated_at DESC").bind(Number(user.id)).all();
+  return c.json({ok:true,tickets:rows.results});
+});
+app.get("/api/support/tickets/:id",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const ticket=await c.env.DB.prepare("SELECT * FROM support_tickets WHERE id=?").bind(id).first<Record<string,unknown>>();
+  if(!ticket||user.role!=="admin"&&Number(ticket.user_id)!==Number(user.id))return c.json({ok:false,error:"ticket_not_found"},404);
+  const messages=await c.env.DB.prepare("SELECT id,is_admin,body,created_at FROM support_messages WHERE ticket_id=? ORDER BY created_at").bind(id).all();
+  return c.json({ok:true,ticket,messages:messages.results});
+});
+app.post("/api/support/tickets/:id/reply",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{message?:string}>().catch(()=>({} as any));const message=String(b.message||"").trim();
+  if(!message||message.length>5000)return c.json({ok:false,error:"message_required"},400);
+  const ticket=await c.env.DB.prepare("SELECT * FROM support_tickets WHERE id=?").bind(id).first<Record<string,unknown>>();
+  if(!ticket||user.role!=="admin"&&Number(ticket.user_id)!==Number(user.id))return c.json({ok:false,error:"ticket_not_found"},404);
+  await c.env.DB.prepare("INSERT INTO support_messages(ticket_id,sender_user_id,is_admin,body) VALUES(?,?,?,?)").bind(id,Number(user.id),user.role==="admin"?1:0,message).run();
+  await c.env.DB.prepare("UPDATE support_tickets SET status=?,updated_at=unixepoch() WHERE id=?").bind(user.role==="admin"?"answered":"open",id).run();
+  const notifyId=user.role==="admin"?Number(ticket.user_id):null;
+  if(notifyId)await notifyOwnerAndAdmins(c.env,notifyId,`پاسخ جدیدی برای تیکت شماره ${id} ارسال شد.`);
+  else await notifyOwnerAndAdmins(c.env,Number(user.id),`پاسخ جدید مشتری در تیکت شماره ${id} ثبت شد.`);
+  return c.json({ok:true});
+});
+app.post("/api/admin/broadcast",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{message?:string}>().catch(()=>({} as any));const message=String(b.message||"").trim();
+  if(!message||message.length>3500)return c.json({ok:false,error:"message_required"},400);
+  const result=await c.env.DB.prepare("INSERT INTO notification_outbox(user_id,message,status) SELECT id,?,'pending' FROM users WHERE is_blocked=0").bind(message).run();
+  return c.json({ok:true,queued:result.meta.changes});
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
