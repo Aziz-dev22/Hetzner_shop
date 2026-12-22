@@ -2,6 +2,8 @@ export type HetznerServer = {
   id: number; name: string; status: string;
   public_net?: { ipv4?: { ip?: string }; ipv6?: { ip?: string } };
   server_type?: { name?: string };
+  location?: { name?: string };
+  /** @deprecated Hetzner removed datacenter from the Cloud API in 2026. */
   datacenter?: { location?: { name?: string } };
   created?: string;
 };
@@ -90,12 +92,11 @@ export class HetznerClient {
 
   async createPrimaryIP(input: { name: string; type: "ipv4" | "ipv6"; location?: string; assigneeId?: number }): Promise<{ id: number; ip: string; type: string }> {
     const payload: Record<string, unknown> = { name: input.name, type: input.type };
+    if (input.location) payload.location = input.location;
     if (input.assigneeId !== undefined) {
       payload.assignee_type = "server";
       payload.assignee_id = input.assigneeId;
-    } else if (input.location) {
-      payload.location = input.location;
-    } else {
+    } else if (!input.location) {
       throw new Error("location_required_for_unassigned_primary_ip");
     }
     const result = await this.request<{ primary_ip: { id: number; ip: string; type: string } }>("/primary_ips", { method: "POST", body: JSON.stringify(payload) });
