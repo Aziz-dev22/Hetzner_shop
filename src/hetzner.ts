@@ -87,6 +87,10 @@ export class HetznerClient {
     return result.locations || [];
   }
 
+  async deletePrimaryIP(id: number): Promise<void> {
+    await this.request(`/primary_ips/${id}`, { method: "DELETE" });
+  }
+
   async listPrimaryIPs(): Promise<unknown[]> {
     const result = await this.request<{ primary_ips: unknown[] }>("/primary_ips?per_page=50");
     return result.primary_ips || [];
