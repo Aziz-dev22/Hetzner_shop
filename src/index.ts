@@ -604,12 +604,12 @@ app.post("/api/admin/products/:id/settings",async c=>{
 app.post("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({} as any));
-  const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=b.stock===undefined?1:Number(b.stock),imageUrl=String(b.imageUrl||"").trim();
+  const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=b.stock===undefined?1:Number(b.stock),deliveryMethod=b.deliveryMethod||"manual",effectiveStock=deliveryMethod==="automatic"?0:stock,imageUrl=String(b.imageUrl||"").trim();
   if(imageUrl){try{const u=new URL(imageUrl);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_image_url"},400);}}
-  if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||(b.deliveryMethod==="automatic"&&stock<0)||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
+  if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||(b.deliveryMethod==="automatic"&&stock<0)||!["manual","automatic"].includes(deliveryMethod))return c.json({ok:false,error:"invalid_product"},400);
   await c.env.DB.prepare("INSERT OR IGNORE INTO product_categories(name,slug) VALUES(?,?)").bind(category,category.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g,"-")).run();
   const r=await c.env.DB.prepare("INSERT INTO products(category,title,description,price_usd_cents,stock,image_url,delivery_method) VALUES(?,?,?,?,?,?,?)")
-    .bind(category,title,String(b.description||"").slice(0,2000),price,stock,imageUrl||null,b.deliveryMethod||"manual").run();
+    .bind(category,title,String(b.description||"").slice(0,2000),price,effectiveStock,imageUrl||null,deliveryMethod).run();
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'product_created','product',?,?)")
     .bind(Number(admin.id),String(r.meta.last_row_id),title).run();
   return c.json({ok:true,id:r.meta.last_row_id},201);
