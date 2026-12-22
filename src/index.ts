@@ -1120,6 +1120,7 @@ app.post("/api/products/:id/checkout",async c=>{
   }catch(e){
     await c.env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(order.id).run();
     if(p.delivery_method==="automatic")await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(order.id).run();
+    if(p.delivery_method==="automatic")await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1,updated_at=unixepoch() WHERE id=?").bind(id,id).run();
     else await c.env.DB.prepare("UPDATE products SET stock=CASE WHEN stock<0 THEN stock ELSE stock+? END,is_active=1,updated_at=unixepoch() WHERE id=?").bind(quantity,id).run();
     await c.env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);
     if(walletUse>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_checkout_refund',?,'Refund after gateway error' FROM users WHERE id=?").bind(walletUse,"order-"+order.id,Number(user.id)).run();}
