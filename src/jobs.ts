@@ -173,6 +173,36 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
     }catch(e){console.error("payment_poll_failed",payment.id,e);}
   }
 
+
+  // Expire unpaid Zarinpal checkouts; bank callbacks are verified separately.
+  const expiredBank=await env.DB.prepare("SELECT * FROM payments WHERE provider='zarinpal' AND status='pending' AND expires_at IS NOT NULL AND expires_at<=? LIMIT 100").bind(now).all<Record<string,unknown>>();
+  for(const payment of expiredBank.results||[]){
+    const claimed=await env.DB.prepare("UPDATE payments SET status='failed',raw_status='timeout',updated_at=unixepoch() WHERE id=? AND status='pending'").bind(Number(payment.id)).run();
+    if(!claimed.meta.changes)continue;
+    if(payment.wallet_topup_id!==null){
+      await env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note='Zarinpal invoice expired' WHERE id=? AND status='pending'").bind(Number(payment.wallet_topup_id)).run();
+    }else if(payment.order_id!==null){
+      const order=await env.DB.prepare("SELECT * FROM orders WHERE id=? AND status='pending_payment'").bind(Number(payment.order_id)).first<Record<string,unknown>>();
+      if(!order)continue;
+      await env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(Number(order.id)).run();
+      if(order.product_id!==null){
+        const product=await env.DB.prepare("SELECT delivery_method FROM products WHERE id=?").bind(Number(order.product_id)).first<{delivery_method:string}>();
+        if(product?.delivery_method==="automatic"){
+          await env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(Number(order.id)).run();
+          await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1 WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
+        }else await env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1 WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+      }
+      const refund=Number(order.wallet_amount_usd_cents||0);
+      if(refund>0){
+        await env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(refund,Number(order.user_id)).run();
+        await env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'checkout_refund',?,'Zarinpal checkout expired' FROM users WHERE id=?").bind(refund,"order-"+order.id,Number(order.user_id)).run();
+      }
+      const redemptions=await env.DB.prepare("SELECT coupon_id FROM coupon_redemptions WHERE order_id=?").bind(Number(order.id)).all<{coupon_id:number}>();
+      for(const redemption of redemptions.results||[])await env.DB.prepare("UPDATE coupons SET used_count=CASE WHEN used_count>0 THEN used_count-1 ELSE 0 END WHERE id=?").bind(redemption.coupon_id).run();
+      await env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(Number(order.id)).run();
+    }
+  }
+
   // Retry queued Telegram messages.
   const pending=await env.DB.prepare("SELECT id,user_id,message FROM notification_outbox WHERE status='pending' AND next_attempt_at<=? ORDER BY id LIMIT 50").bind(now).all<{id:number;user_id:number|null;message:string}>();
   for(const n of pending.results||[]){
