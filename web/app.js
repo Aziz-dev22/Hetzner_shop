@@ -14,13 +14,25 @@ async function api(path, options={}) {
 function show(view){
   document.querySelectorAll(".view").forEach(el=>el.classList.toggle("hidden",el.id!==`view-${view}`));
   document.querySelectorAll(".tab").forEach(el=>el.classList.toggle("active",el.dataset.view===view));
-  if(view==="shop")loadProducts();
+  if(view==="buy")loadPlans();\n  if(view==="shop")loadProducts();
   if(view==="servers")loadServers();
   if(view==="account")loadAccount();
   if(view==="admin"&&currentUser?.role==="admin")loadAdmin();
 }
 document.querySelectorAll(".tab").forEach(el=>el.addEventListener("click",()=>show(el.dataset.view)));
 function card(title,body,extra=""){return `<article class="data-card"><h3>${title}</h3><div>${body}</div>${extra}</article>`;}
+async function loadPlans(){
+  const target=document.querySelector("#plans");target.innerHTML="<p>در حال دریافت قیمت‌های لحظه‌ای…</p>";
+  try{
+    const data=await api("/api/plans");
+    target.innerHTML=data.plans.length?data.plans.map(p=>card(esc(p.name),`<p>نوع: ${esc(p.serverType)} · موقعیت: ${esc(p.location)}</p><strong>${money(p.monthlyPriceUsdCents)} / ماه</strong><p><label>مدت <select class="term" data-plan="${p.id}"><option value="30">۳۰ روز</option><option value="7">۷ روز</option><option value="3">۳ روز</option><option value="1">۱ روز</option></select></label></p><p><label>سیستم‌عامل <select class="image" data-plan="${p.id}"><option value="ubuntu-24.04">Ubuntu 24.04</option><option value="ubuntu-22.04">Ubuntu 22.04</option><option value="debian-13">Debian 13</option><option value="debian-12">Debian 12</option></select></label></p>${p.includeIpv6?'<label><input type="checkbox" class="ipv6" data-plan="'+p.id+'"> فعال‌سازی IPv6</label>':''}`,`<button class="action buy-server" data-plan="${p.id}">خرید با کیف پول</button>`)).join(""):"<p>فعلاً پلن فعالی برای فروش وجود ندارد.</p>";
+    target.querySelectorAll(".buy-server").forEach(btn=>btn.addEventListener("click",async()=>{
+      const id=btn.dataset.plan;const days=Number(target.querySelector(`.term[data-plan="${id}"]`).value);const image=target.querySelector(`.image[data-plan="${id}"]`).value;const ipv6=!!target.querySelector(`.ipv6[data-plan="${id}"]`)?.checked;
+      if(!confirm("خرید سرور و کسر هزینه از کیف پول انجام شود؟"))return;
+      btn.disabled=true;try{const result=await api("/api/servers/purchase",{method:"POST",body:JSON.stringify({planId:Number(id),days,image,includeIpv6:ipv6})});alert("سرور ساخته شد: "+(result.server.ipv4||result.server.name));const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);show("servers");}catch(e){alert(e.message);}finally{btn.disabled=false;}
+    }));
+  }catch(e){target.textContent=e.message;}
+}
 async function loadProducts(){
   const target=document.querySelector("#products");target.innerHTML="<p>در حال دریافت محصولات…</p>";
   try{const data=await api("/api/products");target.innerHTML=data.products.length?data.products.map(p=>card(esc(p.title),`<p>${esc(p.description)}</p><strong>${money(p.price_usd_cents)}</strong><p>موجودی: ${esc(p.stock)}</p>`)).join(""):"<p>فعلاً محصول فعالی وجود ندارد.</p>";}
@@ -29,7 +41,7 @@ async function loadProducts(){
 async function loadServers(){
   const target=document.querySelector("#servers");target.innerHTML="<p>در حال دریافت سرورها…</p>";
   try{const data=await api("/api/servers");target.innerHTML=data.servers.length?data.servers.map(s=>{
-    const controls=["poweron","poweroff","reboot","reset_password"].map(a=>`<button class="action" data-server="${s.id}" data-action="${a}">${({poweron:"روشن",poweroff:"خاموش",reboot:"ریبوت",reset_password:"تغییر رمز"})[a]}</button>`).join("");
+    const controls=["poweron","poweroff","reboot","reset_password","delete"].map(a=>`<button class="action" data-server="${s.id}" data-action="${a}">${({poweron:"روشن",poweroff:"خاموش",reboot:"ریبوت",reset_password:"تغییر رمز",delete:"درخواست حذف"})[a]}</button>`).join("");
     return card(esc(s.name),`<p>IP: ${esc(s.ipv4||"—")}</p><p>نوع: ${esc(s.server_type||"—")} · وضعیت: ${esc(s.status)}</p><p>انقضا: ${s.expires_at?new Date(s.expires_at*1000).toLocaleDateString("fa-IR"):"ثبت نشده"}</p>`,`<div class="actions">${controls}</div>`);
   }).join(""):"<p>هنوز سروری به حساب شما اختصاص داده نشده است.</p>";
   target.querySelectorAll("[data-server]").forEach(btn=>btn.addEventListener("click",async()=>{
