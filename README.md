@@ -6,12 +6,12 @@ An isolated serverless rewrite of the existing Hetzner shop. This repository doe
 
 - Cloudflare Workers API using Hono; static Telegram Mini App served from the same Worker.
 - Telegram Mini App `initData` HMAC validation and per-request authentication; email OTP login with hashed sessions via Resend.
-- Telegram webhook with secret-token validation, update deduplication and commands: `/start`, `/menu`, `/servers`, `/wallet`, `/help`.
+- Telegram webhook with secret-token validation, update deduplication and commands: `/start`, `/menu`, `/servers`, `/wallet`, `/help`; customer bot messages support Persian/English while admin messages remain Persian.
 - D1 schema for users, plans, provider accounts, servers, traffic, IP assets, orders, inventory, wallet ledger, payments, coupons, support tickets and audit logs.
 - Hetzner API integration: provider tokens encrypted at rest, server catalog/pricing, server creation, import/sync, power actions, password reset, deletion, IPv4 replacement, IPv6 allocation and ownership transfer.
 - Server maintenance Cron: one-time 48-hour expiry warning; expired servers are powered off and sent to admin review, never auto-deleted. Traffic at 19.5 TB warns only; at 20 TB the server is powered off and sent to admin review.
-- Wallet checkout for servers and products, renewals, coupon discounts, manual top-ups and automated OxaPay, NOWPayments and Zarinpal wallet top-ups.
-- Automatic encrypted inventory delivery, manual order delivery, support tickets, broadcast queue and admin audit records.
+- Wallet and split-payment checkout for servers and products, renewals, coupon discounts, manual top-ups and automated OxaPay, NOWPayments and Zarinpal payments; payment status reconciliation runs every minute.
+- Automatic encrypted inventory delivery, manual order delivery, support tickets, email OTP login/notifications, broadcast queue and admin audit records. Admin operations are available inside the role-protected Mini App.
 
 ## Local development
 
@@ -58,7 +58,7 @@ RESEND_API_KEY=your_resend_api_key
 
 ## API and implementation status
 
-See [docs/architecture.md](docs/architecture.md). This is an active prototype, not yet a production release. The API foundation and many core workflows are in place, but the complete admin interface, product/server split-payment checkout, email OTP login, full IPv4/IP inventory controls, full payment reconciliation tests, and live Cloudflare deployment still require completion and end-to-end testing.
+See [docs/architecture.md](docs/architecture.md). The repository now contains the main serverless application foundation, customer Mini App, admin console, Telegram bot handlers, Hetzner operations, wallet/payment workflows, support and scheduled jobs. It remains an **untested deployment prototype**: credentials, Cloudflare D1 creation, live Hetzner/payment-provider sandbox tests, UI walkthroughs and production hardening are still required before real customer use.
 
 ## CI
 
