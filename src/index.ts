@@ -24,7 +24,7 @@ async function authenticate(c: any): Promise<SessionUser | Response> {
   if(!token)return c.json({ok:false,error:"authentication_required"},401);
   const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
   const tokenHash=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
-  const row=await c.env.DB.prepare(`SELECT u.id,u.telegram_id,u.email,u.username,u.first_name,u.last_name,u.role,u.wallet_balance_usd_cents,u.is_blocked
+  const row=await c.env.DB.prepare(`SELECT u.id,u.telegram_id,u.email,u.username,u.first_name,u.last_name,u.role,u.wallet_balance_usd_cents,u.is_blocked,u.language_code
     FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>unixepoch()`).bind(tokenHash).first() as SessionUser|null;
   if(!row||row.is_blocked)return c.json({ok:false,error:"invalid_or_expired_session"},401);
   return row;
