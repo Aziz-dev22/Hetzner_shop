@@ -16,6 +16,7 @@ async function api(path, options={}) {
 function show(view){
   document.querySelectorAll(".view").forEach(el=>el.classList.toggle("hidden",el.id!==`view-${view}`));
   document.querySelectorAll(".tab").forEach(el=>el.classList.toggle("active",el.dataset.view===view));
+  if(view==="home")loadHome();
   if(view==="buy")loadPlans();
   if(view==="shop")loadProducts();
   if(view==="servers")loadServers();
