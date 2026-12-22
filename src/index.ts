@@ -381,4 +381,5 @@ app.notFound(c=>c.json({ok:false,error:"not_found"},404));
 app.onError((error,c)=>{console.error("request_failed",error);return c.json({ok:false,error:"internal_error"},500);});
 export default {
   fetch: app.fetch,
-  scheduled: (_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) => runScheduledJobs(env),\n};
+  scheduled: (_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) => runScheduledJobs(env),
+};
