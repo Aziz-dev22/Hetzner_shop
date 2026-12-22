@@ -536,6 +536,22 @@ app.post("/api/admin/categories/:id/active",async c=>{
   if(!Number.isSafeInteger(id)||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
   await c.env.DB.prepare("UPDATE product_categories SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();return c.json({ok:true});
 });
+
+app.get("/api/admin/products",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare("SELECT * FROM products ORDER BY category,title").all();
+  return c.json({ok:true,products:rows.results});
+});
+app.post("/api/admin/products/:id/settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{active?:boolean;priceUsdCents?:number;stock?:number;description?:string;imageUrl?:string}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_product"},400);
+  const imageUrl=b.imageUrl===undefined?null:String(b.imageUrl||"").trim();
+  if(imageUrl){try{const u=new URL(imageUrl);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_image_url"},400);}}
+  await c.env.DB.prepare("UPDATE products SET is_active=COALESCE(?,is_active),price_usd_cents=COALESCE(?,price_usd_cents),stock=COALESCE(?,stock),description=COALESCE(?,description),image_url=COALESCE(?,image_url),updated_at=unixepoch() WHERE id=?")
+    .bind(typeof b.active==="boolean"?(b.active?1:0):null,Number.isSafeInteger(b.priceUsdCents)&&Number(b.priceUsdCents)>=0?b.priceUsdCents:null,Number.isSafeInteger(b.stock)&&Number(b.stock)>=0?b.stock:null,b.description===undefined?null:String(b.description).slice(0,2000),imageUrl,id).run();
+  return c.json({ok:true});
+});
 app.post("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({} as any));
