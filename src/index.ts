@@ -223,6 +223,19 @@ app.post("/api/admin/users/:id/wallet",async c=>{
   await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,?,? FROM users WHERE id=?").bind(amount,amount>=0?"admin_credit":"admin_debit",String(b.description||"تغییر موجودی توسط ادمین").slice(0,300),id).run();
   return c.json({ok:true});
 });
+app.post("/api/admin/users/:id/block",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id")),b=await c.req.json<{blocked?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0||typeof b.blocked!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE id=?").bind(id).first<{id:number;role:string}>();
+  if(!target)return c.json({ok:false,error:"user_not_found"},404);
+  if(target.role==="admin"||id===Number(admin.id))return c.json({ok:false,error:"admin_account_protected"},403);
+  await c.env.DB.prepare("UPDATE users SET is_blocked=?,updated_at=unixepoch() WHERE id=?").bind(b.blocked?1:0,id).run();
+  if(b.blocked)await c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=unixepoch() WHERE user_id=? AND revoked_at IS NULL").bind(id).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,?,?,?,?)")
+    .bind(Number(admin.id),b.blocked?"user_blocked":"user_unblocked","user",String(id),"User access status changed").run();
+  return c.json({ok:true,blocked:b.blocked});
+});
 app.get("/api/admin/providers",async c=>{const u=await requireAdmin(c);if(u instanceof Response)return u;const rows=await c.env.DB.prepare("SELECT id,name,provider_type,is_active,sales_enabled,priority,created_at FROM providers ORDER BY priority,id").all();return c.json({ok:true,providers:rows.results});});
 app.post("/api/admin/providers",async c=>{
   const u=await requireAdmin(c);if(u instanceof Response)return u;
