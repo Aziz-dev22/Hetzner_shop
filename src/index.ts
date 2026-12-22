@@ -477,6 +477,46 @@ app.get("/api/orders/:id/delivery",async c=>{
   return c.json({ok:true,delivery});
 });
 
+
+app.post("/api/admin/servers/purchase",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{telegramId?:string;planId?:number;days?:number;image?:string;name?:string;free?:boolean;includeIpv6?:boolean}>().catch(()=>({} as any));
+  const telegramId=String(b.telegramId||admin.telegram_id||"").trim(),planId=Number(b.planId),days=Number(b.days||30);
+  const image=String(b.image||"ubuntu-24.04");
+  if(!/^\d{3,20}$/.test(telegramId)||!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
+  const target=await c.env.DB.prepare("SELECT id,telegram_id FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;telegram_id:string}>();
+  if(!target)return c.json({ok:false,error:"target_user_not_found"},404);
+  const plan=await c.env.DB.prepare("SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1").bind(planId).first<Record<string,unknown>>();
+  if(!plan||!plan.is_active||!plan.sales_enabled)return c.json({ok:false,error:"plan_unavailable"},404);
+  const client=await getProviderClient(c,Number(plan.provider_id)),type=await client.getServerType(String(plan.server_type));
+  if(!type)return c.json({ok:false,error:"server_type_unavailable"},409);
+  const pricing=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(plan.location),Number(plan.margin_percent));
+  const amount=b.free?0:Math.ceil(pricing.amountUsdCents*days/30);
+  const name=String(b.name||"admin-created-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
+  const server=await client.createServer({name,server_type:String(plan.server_type),image,location:String(plan.location),include_ipv6:b.includeIpv6===true&&!!plan.include_ipv6});
+  const expiry=Math.floor(Date.now()/1000)+days*86400;
+  try{
+    await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,owner_user_id,plan_id,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,monthly_price_usd_cents,margin_percent,protected_from_automation,last_synced_at)
+        VALUES(?,?,'hetzner',?,?,?,?,?,?,?,?,?,20000000000000,?,?,?,unixepoch())`)
+        .bind(String(server.id),Number(plan.provider_id),target.id,planId,server.name,String(plan.server_type),String(plan.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expiry,pricing.amountUsdCents,Number(plan.margin_percent),target.id===Number(admin.id)?1:0),
+      c.env.DB.prepare("INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days) VALUES(?,?,'completed','admin',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?)")
+        .bind(target.id,amount,Number(plan.provider_id),String(server.id),days),
+      ...(amount>0?[
+        c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=?").bind(amount,target.id),
+        c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'admin_server_purchase',? FROM users WHERE id=?").bind(-amount,"خرید سرور توسط ادمین",target.id)
+      ]:[])
+    ]);
+    await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'admin_server_purchase','server',?,?)")
+      .bind(Number(admin.id),String(server.id),`owner=${telegramId}; free=${!!b.free}; amount=${amount}`).run();
+    await notifyOwnerAndAdmins(c.env,target.id,`سرور ${server.name} توسط مدیریت برای حساب شما ساخته شد.`);
+    return c.json({ok:true,serverId:server.id,amountUsdCents:amount,free:!!b.free});
+  }catch(e){
+    try{await client.deleteServer(server.id);}catch(cleanup){console.error("admin_purchase_cleanup_failed",cleanup);}
+    return c.json({ok:false,error:"admin_purchase_finalize_failed"},500);
+  }
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
