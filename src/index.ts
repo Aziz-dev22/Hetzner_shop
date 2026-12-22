@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { resolveTelegramUser, type AppEnv } from "./auth";
 import { encryptSecret, decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
+import { calculateMonthlyPriceUsdCents } from "./pricing";
 import { runScheduledJobs } from "./jobs";
 
 type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
@@ -113,6 +114,141 @@ app.post("/api/admin/providers/:id/sync",async c=>{
     .bind(String(s.id),pid,s.name,s.server_type?.name||null,s.datacenter?.location?.name||null,s.public_net?.ipv4?.ip||null,s.public_net?.ipv6?.ip||null,s.status).run();
   }return c.json({ok:true,synced:servers.length});}catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"sync_failed"},502);}
 });
+
+app.get("/api/plans",async c=>{
+  const rows=await c.env.DB.prepare(`SELECT p.*,v.name AS provider_name FROM plans p JOIN providers v ON v.id=p.provider_id
+    WHERE p.is_active=1 AND v.is_active=1 AND v.sales_enabled=1 ORDER BY p.sort_order,p.id`).all<Record<string,unknown>>();
+  const plans=[];
+  for(const p of rows.results||[]){
+    try{
+      const client=await getProviderClient(c,Number(p.provider_id));
+      const type=await client.getServerType(String(p.server_type));
+      if(!type)continue;
+      const pricing=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(p.location),Number(p.margin_percent));
+      plans.push({id:p.id,name:p.display_name,serverType:p.server_type,location:p.location,monthlyPriceUsdCents:pricing.amountUsdCents,includeIpv6:!!p.include_ipv6});
+    }catch(error){console.warn("plan_unavailable",p.id,error);}
+  }
+  return c.json({ok:true,plans});
+});
+
+app.post("/api/admin/plans",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{providerId?:number;serverType?:string;location?:string;displayName?:string;marginPercent?:number;includeIpv6?:boolean}>().catch(()=>({}));
+  const providerId=Number(b.providerId),serverType=(b.serverType||"").trim(),location=(b.location||"").trim(),displayName=(b.displayName||"").trim(),margin=Number(b.marginPercent??20);
+  if(!Number.isSafeInteger(providerId)||providerId<=0||!serverType||!location||!displayName||!Number.isFinite(margin)||margin<0||margin>500)return c.json({ok:false,error:"invalid_plan"},400);
+  try{
+    const client=await getProviderClient(c,providerId);const type=await client.getServerType(serverType);if(!type)return c.json({ok:false,error:"server_type_not_found"},404);
+    await calculateMonthlyPriceUsdCents(c.env.DB,type,location,margin);
+    const r=await c.env.DB.prepare("INSERT INTO plans(provider_id,server_type,location,display_name,margin_percent,include_ipv6) VALUES(?,?,?,?,?,?)")
+      .bind(providerId,serverType,location,displayName,margin,b.includeIpv6?1:0).run();
+    await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'plan_created','plan',?,?)")
+      .bind(Number(admin.id),String(r.meta.last_row_id),`${serverType} @ ${location}`).run();
+    return c.json({ok:true,id:r.meta.last_row_id},201);
+  }catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"plan_create_failed"},400);}
+});
+
+app.post("/api/servers/purchase",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean}>().catch(()=>({}));
+  const planId=Number(b.planId),days=Number(b.days||30),image=(b.image||"ubuntu-24.04").trim(),name=(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
+  if(!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
+  const plan=await c.env.DB.prepare(`SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1`).bind(planId).first<Record<string,unknown>>();
+  if(!plan||!plan.is_active||!plan.sales_enabled)return c.json({ok:false,error:"plan_unavailable"},404);
+  const client=await getProviderClient(c,Number(plan.provider_id));
+  const type=await client.getServerType(String(plan.server_type));if(!type)return c.json({ok:false,error:"server_type_unavailable"},409);
+  let pricing;
+  try{pricing=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(plan.location),Number(plan.margin_percent));}
+  catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"pricing_failed"},409);}
+  const amount=Math.ceil(pricing.amountUsdCents*days/30);
+  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+    .bind(amount,Number(user.id),amount).run();
+  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);
+  let server;
+  try{
+    server=await client.createServer({name,server_type:String(plan.server_type),image,location:String(plan.location),include_ipv6:b.includeIpv6===true&&!!plan.include_ipv6});
+  }catch(e){
+    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();
+    await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after Hetzner creation failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();
+    return c.json({ok:false,error:e instanceof Error?e.message:"hetzner_create_failed",refunded:true},502);
+  }
+  try{
+    const expiresAt=Math.floor(Date.now()/1000)+days*86400;
+    const batch=await c.env.DB.batch([
+      c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,owner_user_id,plan_id,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,monthly_price_usd_cents,margin_percent,protected_from_automation,last_synced_at)
+        VALUES(?,?,'hetzner',?,?,?,?,?,?,?,?,?,20000000000000,?,?,0,unixepoch())`)
+        .bind(String(server.id),Number(plan.provider_id),Number(user.id),planId,server.name,String(plan.server_type),String(plan.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expiresAt,pricing.amountUsdCents,Number(plan.margin_percent)),
+      c.env.DB.prepare(`INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days)
+        VALUES(?,?,'completed','wallet',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?)`)
+        .bind(Number(user.id),amount,Number(plan.provider_id),String(server.id),days),
+      c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase',? FROM users WHERE id=?")
+        .bind(-amount,`خرید سرور ${server.name}`,Number(user.id))
+    ]);
+    await notifyOwnerAndAdmins(c.env,Number(user.id),`✅ سرور ${server.name} ساخته شد. IP: ${server.public_net?.ipv4?.ip||"در حال تخصیص"}`);
+    return c.json({ok:true,server:{id:server.id,name:server.name,ipv4:server.public_net?.ipv4?.ip||null,ipv6:server.public_net?.ipv6?.ip||null,status:server.status},amountUsdCents:amount,days});
+  }catch(e){
+    try{await client.deleteServer(server.id);}catch(cleanup){console.error("orphan_server_cleanup_failed",cleanup);}
+    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();
+    await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after database failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();
+    return c.json({ok:false,error:"purchase_finalize_failed",refunded:true},500);
+  }
+});
+
+app.post("/api/servers/:id/renew",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number}>().catch(()=>({}));const days=Number(b.days);
+  if(!Number.isSafeInteger(id)||id<=0||![1,3,7,30].includes(days))return c.json({ok:false,error:"invalid_renewal"},400);
+  const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
+  if(!s)return c.json({ok:false,error:"server_not_found"},404);
+  if(user.role!=="admin"&&Number(s.owner_user_id)!==Number(user.id))return c.json({ok:false,error:"forbidden"},403);
+  let monthly=Number(s.monthly_price_usd_cents||0);
+  if(monthly<=0&&s.provider_id&&s.server_type&&s.location){
+    try{const type=await (await getProviderClient(c,Number(s.provider_id))).getServerType(String(s.server_type));if(type){const p=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(s.location),Number(s.margin_percent||20));monthly=p.amountUsdCents;}}
+    catch(e){console.error("renewal_live_price_fallback_failed",e);}
+  }
+  if(monthly<=0)return c.json({ok:false,error:"renewal_price_unavailable"},409);
+  const amount=Math.ceil(monthly*days/30);
+  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+    .bind(amount,Number(user.id),amount).run();
+  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);
+  const oldExpiry=Number(s.expires_at||0),newExpiry=Math.max(oldExpiry,Math.floor(Date.now()/1000))+days*86400;
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
+    c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at) VALUES(?,?,?,?,?,'completed',unixepoch())").bind(id,Number(user.id),days,amount,"wallet"),
+    c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,`تمدید سرور ${s.name} به مدت ${days} روز`,Number(user.id))
+  ]);
+  let powerOnWarning=null;
+  try{if(s.provider_id)await (await getProviderClient(c,Number(s.provider_id))).serverAction(Number(s.hetzner_server_id),"poweron");}
+  catch(e){powerOnWarning=e instanceof Error?e.message:"power_on_failed";}
+  return c.json({ok:true,newExpiresAt:newExpiry,amountUsdCents:amount,powerOnWarning});
+});
+
+app.post("/api/admin/servers/:id/expiry-adjust",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number;direction?:"increase"|"decrease";settleWallet?:boolean}>().catch(()=>({}));
+  const days=Number(b.days);if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(days)||days<=0||days>3650||!["increase","decrease"].includes(b.direction||""))return c.json({ok:false,error:"invalid_adjustment"},400);
+  const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();if(!s)return c.json({ok:false,error:"server_not_found"},404);
+  const delta=(b.direction==="increase"?1:-1)*days*86400;const expiry=Math.max(0,Number(s.expires_at||Math.floor(Date.now()/1000))+delta);
+  const amount=Math.ceil(Number(s.monthly_price_usd_cents||0)*days/30)*(b.direction==="increase"?-1:1);
+  if(b.settleWallet&&s.owner_user_id){
+    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(s.owner_user_id)).run();
+    await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'admin_expiry_adjustment',? FROM users WHERE id=?").bind(amount,`تغییر مهلت سرور ${s.name}`,Number(s.owner_user_id)).run();
+  }
+  await c.env.DB.prepare("UPDATE servers SET expires_at=?,updated_at=unixepoch() WHERE id=?").bind(expiry,id).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_expiry_adjusted','server',?,?)").bind(Number(admin.id),String(id),`${b.direction} ${days} days; wallet=${!!b.settleWallet}`).run();
+  return c.json({ok:true,expiresAt:expiry,walletDeltaUsdCents:b.settleWallet?amount:0});
+});
+
+app.post("/api/admin/servers/:id/transfer",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({}));
+  const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^\\d{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
+  const target=await c.env.DB.prepare("SELECT id FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number}>();if(!target)return c.json({ok:false,error:"user_not_found_or_not_started_bot"},404);
+  const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=0,updated_at=unixepoch() WHERE id=?").bind(target.id,id).run();
+  if(!update.meta.changes)return c.json({ok:false,error:"server_not_found"},404);
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'server_owner_transferred','server',?,?)").bind(Number(admin.id),String(id),`new owner user_id=${target.id}`).run();
+  return c.json({ok:true,newOwnerUserId:target.id});
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
