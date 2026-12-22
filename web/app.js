@@ -26,6 +26,15 @@ function show(view){
 }
 document.querySelectorAll(".tab").forEach(el=>el.addEventListener("click",()=>show(el.dataset.view)));
 function card(title,body,extra=""){return `<article class="data-card"><h3>${title}</h3><div>${body}</div>${extra}</article>`;}
+async function loadHome(){
+  try{
+    const info=await api("/api/shop-info");
+    document.querySelector(".topbar strong").textContent=info.shopName;
+    const rules=document.querySelector("#shop-rules");
+    if(info.rules){rules.textContent=info.rules;rules.classList.remove("hidden");}else{rules.textContent="";rules.classList.add("hidden");}
+    document.querySelector("#custom-buttons").innerHTML=info.customButtons.map(b=>'<a class="action custom-link" target="_blank" rel="noopener" href="'+esc(b.url)+'">'+esc(b.label)+'</a>').join("");
+  }catch(e){console.warn("shop_info_load_failed",e);}
+}
 async function loadPlans(){
   const target=document.querySelector("#plans");target.innerHTML="<p>در حال دریافت قیمت‌های لحظه‌ای…</p>";
   try{
