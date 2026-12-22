@@ -28,7 +28,7 @@ CREATE TABLE products (
 
 CREATE TABLE servers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  hetzner_server_id TEXT NOT NULL UNIQUE,
+  hetzner_server_id TEXT NOT NULL,
   owner_user_id INTEGER REFERENCES users(id),
   name TEXT NOT NULL,
   server_type TEXT,
