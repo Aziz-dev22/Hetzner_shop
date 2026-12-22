@@ -17,7 +17,7 @@ async function providerClient(env:JobEnv,providerId:number):Promise<HetznerClien
   if(!row)throw new Error("provider_not_found");
   return new HetznerClient(await decryptSecret(row.api_token_ciphertext,env.ENCRYPTION_KEY));
 }
-async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,message:string){
+export async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,message:string){
   const ids:string[]=[];
   if(ownerId!==null){
     const owner=await env.DB.prepare("SELECT telegram_id FROM users WHERE id=?").bind(ownerId).first<{telegram_id:string}>();
