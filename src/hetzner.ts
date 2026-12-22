@@ -32,8 +32,21 @@ export class HetznerClient {
   }
 
   async listServers(): Promise<HetznerServer[]> {
-    const result = await this.request<{ servers: HetznerServer[] }>("/servers?per_page=50");
-    return result.servers || [];
+    const all: HetznerServer[] = [];
+    let page = 1;
+    while (true) {
+      const result = await this.request<{ servers: HetznerServer[]; meta?: { pagination?: { next_page?: number | null } } }>(`/servers?per_page=50&page=${page}`);
+      all.push(...(result.servers || []));
+      const next = result.meta?.pagination?.next_page;
+      if (!next) break;
+      page = next;
+    }
+    return all;
+  }
+
+  async getServer(id: number): Promise<HetznerServer & { ingoing_traffic?: number; outgoing_traffic?: number }> {
+    const result = await this.request<{ server: HetznerServer & { ingoing_traffic?: number; outgoing_traffic?: number } }>(`/servers/${id}`);
+    return result.server;
   }
 
   async serverAction(id: number, action: "poweron"|"poweroff"|"reboot"|"reset"): Promise<void> {
