@@ -18,6 +18,8 @@ function show(view){
   if(view==="shop")loadProducts();
   if(view==="servers")loadServers();
   if(view==="account")loadAccount();
+  if(view==="wallet")loadWallet();
+  if(view==="support")loadSupport();
   if(view==="admin"&&currentUser?.role==="admin")loadAdmin();
 }
 document.querySelectorAll(".tab").forEach(el=>el.addEventListener("click",()=>show(el.dataset.view)));
@@ -63,9 +65,62 @@ async function loadServers(){
   }));
   }catch(e){target.textContent=e.message;}
 }
+
+async function loadWallet(){
+  const target=document.querySelector("#wallet-transactions");target.innerHTML="<p>در حال دریافت تراکنش‌ها…</p>";
+  try{
+    const [tx,opts]=await Promise.all([api("/api/wallet/transactions"),api("/api/payment-options")]);
+    target.innerHTML=tx.transactions.length?tx.transactions.map(t=>card(esc(t.description||t.type),`<p>${new Date(t.created_at*1000).toLocaleString("fa-IR")}</p><strong>${money(t.amount_usd_cents)}</strong><p>موجودی پس از تراکنش: ${money(t.balance_after_usd_cents)}</p>`)).join(""):"<p>تراکنشی ثبت نشده است.</p>";
+    const select=document.querySelector("#topup-provider");
+    for(const option of select.options){if(option.value==="manual")continue;option.disabled=!opts.methods[option.value];}
+    document.querySelector("#topup-currency").value=opts.nowpaymentsCurrencies||"usdttrc20";
+    toggleTopupFields();
+  }catch(e){target.textContent=e.message;}
+}
+function toggleTopupFields(){
+  const method=document.querySelector("#topup-provider").value;
+  document.querySelector("#currency-wrap").classList.toggle("hidden",method!=="nowpayments");
+  document.querySelector("#receipt-wrap").classList.toggle("hidden",method!=="manual");
+}
+document.querySelector("#topup-provider").addEventListener("change",toggleTopupFields);
+document.querySelector("#topup-submit").addEventListener("click",async()=>{
+  const amount=Math.round(Number(document.querySelector("#topup-amount").value)*100),provider=document.querySelector("#topup-provider").value;
+  const result=document.querySelector("#topup-result");result.textContent="در حال ایجاد درخواست…";
+  try{
+    let data;
+    if(provider==="manual"){
+      const receiptUrl=document.querySelector("#topup-receipt").value.trim();
+      data=await api("/api/wallet/topups/manual",{method:"POST",body:JSON.stringify({amountUsdCents:amount,receiptUrl})});
+      result.textContent="درخواست شارژ ثبت شد و منتظر تأیید ادمین است. شماره: "+data.topupId;
+    }else if(provider==="zarinpal"){
+      data=await api("/api/wallet/topups/zarinpal",{method:"POST",body:JSON.stringify({amountUsdCents:amount})});
+      result.innerHTML=`<p>مبلغ پرداخت: ${Number(data.amountToman).toLocaleString("fa-IR")} تومان</p><p>نرخ تتر: ${Number(data.rate).toLocaleString("fa-IR")} تومان</p><button id="open-payment" class="action">رفتن به درگاه زرین‌پال</button>`;
+      document.querySelector("#open-payment").addEventListener("click",()=>tg?.openLink?tg.openLink(data.checkoutUrl):window.open(data.checkoutUrl,"_blank"));
+    }else{
+      data=await api("/api/wallet/topups/crypto",{method:"POST",body:JSON.stringify({amountUsdCents:amount,provider,payCurrency:document.querySelector("#topup-currency").value.trim()})});
+      if(data.checkoutUrl)result.innerHTML=`<p>فاکتور پرداخت آماده است.</p><button id="open-payment" class="action">پرداخت</button>`;
+      else result.innerHTML=`<p>مبلغ: <b>${esc(data.details.payAmount)} ${esc(data.details.payCurrency)}</b></p><p class="address">${esc(data.details.payAddress)}</p><button id="copy-address" class="action">کپی آدرس</button>`;
+      if(data.checkoutUrl)document.querySelector("#open-payment").addEventListener("click",()=>tg?.openLink?tg.openLink(data.checkoutUrl):window.open(data.checkoutUrl,"_blank"));
+      if(data.details?.payAddress)document.querySelector("#copy-address").addEventListener("click",()=>navigator.clipboard?.writeText(data.details.payAddress));
+    }
+    const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);
+    loadWallet();
+  }catch(e){result.textContent=e.message;}
+});
+async function loadSupport(){
+  const target=document.querySelector("#tickets");
+  try{const data=await api("/api/support/tickets");target.innerHTML=data.tickets.length?data.tickets.map(t=>card("تیکت #"+t.id,`<p>${esc(t.subject)}</p><p>وضعیت: ${esc(t.status)}</p>`)).join(""):"<p>تیکتی ثبت نشده است.</p>";}
+  catch(e){target.textContent=e.message;}
+}
+document.querySelector("#ticket-submit").addEventListener("click",async()=>{
+  const subject=document.querySelector("#ticket-subject").value,message=document.querySelector("#ticket-message").value;
+  try{const result=await api("/api/support/tickets",{method:"POST",body:JSON.stringify({subject,message})});alert("تیکت ثبت شد: #"+result.ticketId);document.querySelector("#ticket-message").value="";loadSupport();}
+  catch(e){alert(e.message);}
+});
 async function loadAccount(){
   const target=document.querySelector("#account");
   target.innerHTML=card("مشخصات",`<p>نام: ${esc(currentUser?.first_name)} ${esc(currentUser?.last_name)}</p><p>شناسه تلگرام: ${esc(currentUser?.telegram_id)}</p><p>نام کاربری: @${esc(currentUser?.username||"—")}</p><p>نقش: ${esc(currentUser?.role)}</p><p>موجودی: ${money(currentUser?.wallet_balance_usd_cents)}</p>`);
+  try{const data=await api("/api/orders");document.querySelector("#orders").innerHTML=data.orders.length?data.orders.map(o=>card("سفارش #"+o.id,`<p>${esc(o.title||"خرید سرور")} · ${esc(o.status)}</p><p>${money(o.amount_usd_cents)}</p>`)).join(""):"<p>سفارشی ثبت نشده است.</p>";}catch(e){document.querySelector("#orders").textContent=e.message;}
 }
 async function loadAdmin(){
   const target=document.querySelector("#admin");target.innerHTML="<p>در حال دریافت آمار…</p>";
