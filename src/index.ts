@@ -218,8 +218,11 @@ app.post("/api/servers/purchase",async c=>{
   try{
     server=await client.createServer({name,server_type:String(plan.server_type),image,location:String(plan.location),include_ipv6:b.includeIpv6===true&&!!plan.include_ipv6});
   }catch(e){
-    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();
-    await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after Hetzner creation failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();
+    await releaseCoupon(c,coupon.couponId);
+    if(amount>0){
+      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();
+      await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after Hetzner creation failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();
+    }
     return c.json({ok:false,error:e instanceof Error?e.message:"hetzner_create_failed",refunded:true},502);
   }
   try{
@@ -231,15 +234,14 @@ app.post("/api/servers/purchase",async c=>{
       c.env.DB.prepare(`INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days)
         VALUES(?,?,'completed','wallet',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?)`)
         .bind(Number(user.id),amount,Number(plan.provider_id),String(server.id),days),
-      c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase',? FROM users WHERE id=?")
-        .bind(-amount,`خرید سرور ${server.name}`,Number(user.id))
+      ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase',? FROM users WHERE id=?").bind(-amount,"خرید سرور "+server.name,Number(user.id))]:[])
     ]);
     await notifyOwnerAndAdmins(c.env,Number(user.id),`✅ سرور ${server.name} ساخته شد. IP: ${server.public_net?.ipv4?.ip||"در حال تخصیص"}`);
     return c.json({ok:true,server:{id:server.id,name:server.name,ipv4:server.public_net?.ipv4?.ip||null,ipv6:server.public_net?.ipv6?.ip||null,status:server.status},amountUsdCents:amount,days});
   }catch(e){
     try{await client.deleteServer(server.id);}catch(cleanup){console.error("orphan_server_cleanup_failed",cleanup);}
-    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();
-    await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after database failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();
+    await releaseCoupon(c,coupon.couponId);
+    if(amount>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,Number(user.id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase_refund','Refund after database failure' FROM users WHERE id=?").bind(amount,Number(user.id)).run();}
     return c.json({ok:false,error:"purchase_finalize_failed",refunded:true},500);
   }
 });
