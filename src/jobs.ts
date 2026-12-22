@@ -1,6 +1,7 @@
 import type { AppEnv } from "./auth";
 import { decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
+import { checkOxaStatus, checkNowStatus } from "./payments";
 
 type JobEnv = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
 const WARNING_BYTES = 19_500_000_000_000;
@@ -100,6 +101,39 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
       await env.DB.prepare("UPDATE servers SET previous_ip_id=NULL,previous_ip_address=NULL,previous_ip_cleanup_at=NULL WHERE provider_id=? AND previous_ip_id=?")
         .bind(item.provider_id,item.ip_id).run();
     }catch(e){console.error("old_ip_cleanup_failed",item.id,e);}
+  }
+
+
+  // Poll crypto gateways and atomically approve top-ups only after confirmed settlement.
+  const pendingPayments=await env.DB.prepare("SELECT id,provider,provider_payment_id,wallet_topup_id,amount_usd_cents FROM payments WHERE status='pending' AND provider IN ('oxapay','nowpayments') AND wallet_topup_id IS NOT NULL ORDER BY id LIMIT 100").all<Record<string,unknown>>();
+  for(const payment of pendingPayments.results||[]){
+    try{
+      const provider=String(payment.provider),topupId=Number(payment.wallet_topup_id);
+      const topup=await env.DB.prepare("SELECT status FROM wallet_topups WHERE id=?").bind(topupId).first<{status:string}>();
+      if(!topup||topup.status!=="pending")continue;
+      const secretKey=provider==="oxapay"?"gateway_oxapay_api_key":"gateway_nowpayments_api_key";
+      const secret=await env.DB.prepare("SELECT value FROM admin_settings WHERE key=?").bind(secretKey).first<{value:string}>();
+      if(!secret?.value)continue;
+      const apiKey=await decryptSecret(secret.value,env.ENCRYPTION_KEY);
+      let status="",amount:number|undefined,orderId:string|undefined;
+      if(provider==="oxapay"){
+        const result=await checkOxaStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.amount;orderId=result.orderId;
+      }else{
+        const result=await checkNowStatus(apiKey,String(payment.provider_payment_id));status=result.status.toLowerCase();amount=result.priceAmount;orderId=result.orderId;
+      }
+      const expectedOrder="topup-"+topupId;
+      if(orderId&&orderId!==expectedOrder){console.error("payment_order_mismatch",payment.id,orderId);continue;}
+      if(amount!==undefined&&Number.isFinite(amount)&&Math.abs(amount-Number(payment.amount_usd_cents)/100)>0.03){console.error("payment_amount_mismatch",payment.id,amount);continue;}
+      const paid=provider==="nowpayments"?status==="finished":["paid","confirmed","complete","completed"].includes(status);
+      const failed=["failed","expired","refunded","cancelled","canceled"].includes(status);
+      if(paid){
+        await env.DB.prepare("UPDATE payments SET status='confirmed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status,Number(payment.id)).run();
+        await env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind(provider+" confirmed",topupId).run();
+      }else if(failed){
+        await env.DB.prepare("UPDATE payments SET status='failed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status,Number(payment.id)).run();
+        await env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=? AND status='pending'").bind(provider+" "+status,topupId).run();
+      }
+    }catch(e){console.error("payment_poll_failed",payment.id,e);}
   }
 
   // Retry queued Telegram messages.
