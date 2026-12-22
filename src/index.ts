@@ -714,7 +714,7 @@ app.post("/api/admin/servers/purchase",async c=>{
   const telegramId=String(b.telegramId||admin.telegram_id||"").trim(),planId=Number(b.planId),days=Number(b.days||30);
   const image=String(b.image||"ubuntu-24.04");
   if(!/^\d{3,20}$/.test(telegramId)||!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
-  const target=await c.env.DB.prepare("SELECT id,telegram_id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;telegram_id:string}>();
+  const target=await c.env.DB.prepare("SELECT id,telegram_id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;telegram_id:string;role:string}>();
   if(!target)return c.json({ok:false,error:"target_user_not_found"},404);
   const plan=await c.env.DB.prepare("SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1").bind(planId).first<Record<string,unknown>>();
   if(!plan||!plan.is_active||!plan.sales_enabled)return c.json({ok:false,error:"plan_unavailable"},404);
