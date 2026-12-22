@@ -21,11 +21,11 @@ export async function processTelegramUpdate(env:BotEnv,update:Record<string,any>
   const telegramId=String(from.id);
   const adminIds=new Set((env.ADMIN_TELEGRAM_IDS||"").split(",").map(x=>x.trim()).filter(Boolean));
   const role=adminIds.has(telegramId)?"admin":"customer";
-  await env.DB.prepare(`INSERT INTO users(telegram_id,username,first_name,last_name,role,updated_at)
-    VALUES(?,?,?,?,?,unixepoch()) ON CONFLICT(telegram_id) DO UPDATE SET
+  await env.DB.prepare(`INSERT INTO users(telegram_id,username,first_name,last_name,role,language_code,updated_at)
+    VALUES(?,?,?,?,?,?,unixepoch()) ON CONFLICT(telegram_id) DO UPDATE SET
     username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,
     role=excluded.role,updated_at=unixepoch()`)
-    .bind(telegramId,typeof from.username==="string"?from.username:null,String(from.first_name||""),String(from.last_name||""),role).run();
+    .bind(telegramId,typeof from.username==="string"?from.username:null,String(from.first_name||""),String(from.last_name||""),role,String(from.language_code||"fa").toLowerCase().startsWith("en")?"en":"fa").run();
   const user=await env.DB.prepare("SELECT id,role,wallet_balance_usd_cents,is_blocked,language_code FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string;wallet_balance_usd_cents:number;is_blocked:number}>();
   if(!user||user.is_blocked)return;
   const english=user.language_code==="en";
