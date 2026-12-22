@@ -288,7 +288,7 @@ app.post("/api/admin/plans",async c=>{
 app.post("/api/servers/purchase",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
   const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean;couponCode?:string}>().catch(()=>({} as any));
-  const planId=Number(b.planId),days=Number(b.days||30),image=(b.image||"ubuntu-24.04").trim(),name=(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
+  const planId=Number(b.planId),days=Number(b.days||30),image=(b.image||"ubuntu-24.04").trim(),name=((b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/^-+|-+$/g,"").slice(0,63)||"baluch-server");
   if(!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
   const plan=await c.env.DB.prepare(`SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1`).bind(planId).first<Record<string,unknown>>();
   if(!plan||!plan.is_active||!plan.sales_enabled)return c.json({ok:false,error:"plan_unavailable"},404);
@@ -1146,7 +1146,7 @@ app.post("/api/servers/checkout",async c=>{
       .bind(walletUse,Number(user.id),walletUse).run();
     if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:walletUse},402);}
   }
-  const name=String(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63),now=Math.floor(Date.now()/1000);
+  const name=(String(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/^-+|-+$/g,"").slice(0,63)||"baluch-server"),now=Math.floor(Date.now()/1000);
   const order=await c.env.DB.prepare(`INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,term_days,coupon_id,wallet_amount_usd_cents,external_amount_usd_cents,reservation_expires_at,server_plan_id,server_image,server_name,server_include_ipv6,server_monthly_price_usd_cents,server_margin_percent)
     VALUES(?,?,'pending_payment',?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`)
     .bind(Number(user.id),total,provider,days,coupon.couponId,walletUse,externalDue,now+3600,planId,image,name,b.includeIpv6&&plan.include_ipv6?1:0,pricing.amountUsdCents,Number(plan.margin_percent)).first<{id:number}>();
