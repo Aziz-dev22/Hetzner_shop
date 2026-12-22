@@ -645,7 +645,7 @@ app.get("/api/orders",async c=>{
 });
 app.get("/api/orders/:id/delivery",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,status,user_id,delivery_note FROM orders WHERE id=?").bind(id).first<{id:number;status:string;user_id:number}>();
+  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,status,user_id,delivery_note FROM orders WHERE id=?").bind(id).first<{id:number;status:string;user_id:number;delivery_note:string|null}>();
   if(!order||Number(order.user_id)!==Number(user.id))return c.json({ok:false,error:"order_not_found"},404);
   if(order.status!=="delivered")return c.json({ok:false,error:"not_delivered"},409);
   const rows=await c.env.DB.prepare("SELECT secret_payload FROM inventory_items WHERE order_id=? ORDER BY id").bind(id).all<{secret_payload:string}>();
