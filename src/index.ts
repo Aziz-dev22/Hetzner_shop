@@ -196,7 +196,7 @@ app.post("/api/admin/plans",async c=>{
 
 app.post("/api/servers/purchase",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean}>().catch(()=>({} as any));
+  const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean;couponCode?:string}>().catch(()=>({} as any));
   const planId=Number(b.planId),days=Number(b.days||30),image=(b.image||"ubuntu-24.04").trim(),name=(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
   if(!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
   const plan=await c.env.DB.prepare(`SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1`).bind(planId).first<Record<string,unknown>>();
@@ -206,10 +206,14 @@ app.post("/api/servers/purchase",async c=>{
   let pricing;
   try{pricing=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(plan.location),Number(plan.margin_percent));}
   catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"pricing_failed"},409);}
-  const amount=Math.ceil(pricing.amountUsdCents*days/30);
-  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
-    .bind(amount,Number(user.id),amount).run();
-  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);
+  const subtotal=Math.ceil(pricing.amountUsdCents*days/30);
+  const coupon=await reserveCoupon(c,b.couponCode,"server_purchase",Number(user.id),subtotal);
+  if(coupon.error)return c.json({ok:false,error:coupon.error},400);
+  const amount=Math.max(0,subtotal-coupon.discountUsdCents);
+  if(amount>0){
+    const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?").bind(amount,Number(user.id),amount).run();
+    if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);}
+  }
   let server;
   try{
     server=await client.createServer({name,server_type:String(plan.server_type),image,location:String(plan.location),include_ipv6:b.includeIpv6===true&&!!plan.include_ipv6});
