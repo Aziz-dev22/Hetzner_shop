@@ -118,7 +118,7 @@ app.post("/api/auth/email/verify",async c=>{
   const expected=String(row.code_hash),actual=await sha256Hex(email+":"+code);
   if(expected!==actual){await c.env.DB.prepare("UPDATE email_login_codes SET attempts=attempts+1 WHERE id=?").bind(Number(row.id)).run();return c.json({ok:false,error:"invalid_code"},400);}
   await c.env.DB.prepare("UPDATE email_login_codes SET consumed_at=unixepoch() WHERE id=? AND consumed_at IS NULL").bind(Number(row.id)).run();
-  const user=await c.env.DB.prepare("SELECT id,telegram_id,email,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked FROM users WHERE email=?").bind(email).first() as SessionUser|null;
+  const user=await c.env.DB.prepare("SELECT id,telegram_id,email,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked,language_code FROM users WHERE email=?").bind(email).first() as SessionUser|null;
   if(!user||user.is_blocked)return c.json({ok:false,error:"user_blocked"},403);
   const token=randomHex(32),tokenHash=await sha256Hex(token);
   await c.env.DB.prepare("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES(?,?,unixepoch()+2592000)").bind(Number(user.id),tokenHash).run();
