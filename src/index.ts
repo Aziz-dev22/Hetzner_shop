@@ -3,7 +3,7 @@ import { resolveTelegramUser, type AppEnv } from "./auth";
 import { encryptSecret, decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
 import { calculateMonthlyPriceUsdCents } from "./pricing";
-import { runScheduledJobs } from "./jobs";
+import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
 
 type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
 type SessionUser = Record<string, unknown>;
@@ -61,7 +61,7 @@ app.post("/api/servers/:id/action",async c=>{
     else if(body.action==="poweroff")await client.serverAction(hid,"poweroff");
     else if(body.action==="reboot")await client.serverAction(hid,"reboot");
     else if(body.action==="reset_password")result={root_password:await client.changePassword(hid)};
-    else if(body.action==="delete"){if(u.role!=="admin")return c.json({ok:false,error:"admin_approval_required"},403);await client.deleteServer(hid);await c.env.DB.prepare("UPDATE servers SET status='deleted',updated_at=unixepoch() WHERE id=?").bind(id).run();}
+    else if(body.action==="delete"){if(u.role!=="admin"){await c.env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details) VALUES(?,?,'delete','pending','Customer requested deletion')").bind(id,Number(u.id)).run();await c.env.DB.prepare("UPDATE servers SET pending_admin_action='delete_request',updated_at=unixepoch() WHERE id=?").bind(id).run();await notifyOwnerAndAdmins(c.env,Number(u.id),"Deletion request sent to admin.");return c.json({ok:true,pendingAdminApproval:true});}await client.deleteServer(hid);await c.env.DB.prepare("UPDATE servers SET status='deleted',updated_at=unixepoch() WHERE id=?").bind(id).run();}
     await c.env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details,completed_at) VALUES(?,?,?,'completed','API request accepted',unixepoch())").bind(id,Number(u.id),body.action).run();
     return c.json({ok:true,result});
   }catch(e){const message=e instanceof Error?e.message:"provider_error";await c.env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details,completed_at) VALUES(?,?,?,'failed',?,unixepoch())").bind(id,Number(u.id),body.action,message.slice(0,1000)).run();return c.json({ok:false,error:message},502);}
