@@ -4,8 +4,9 @@ import { encryptSecret, decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
 import { calculateMonthlyPriceUsdCents } from "./pricing";
 import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
+import { createOxaInvoice, createNowPayment, getLiveUsdtTomanRate, createZarinpalRequest, verifyZarinpal } from "./payments";
 
-type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
+type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; PUBLIC_BASE_URL?: string };
 type SessionUser = Record<string, unknown>;
 function nowToken(){ return crypto.randomUUID().replace(/-/g,"").slice(0,8); }
 const app = new Hono<{ Bindings: Bindings; Variables: { user: SessionUser } }>();
@@ -21,6 +22,22 @@ async function requireAdmin(c: any): Promise<SessionUser | Response> {
   if (user.role !== "admin") return c.json({ ok: false, error: "admin_required" }, 403);
   return user;
 }
+
+async function getGatewaySecret(c:any,key:string):Promise<string>{
+  const row=await c.env.DB.prepare("SELECT value FROM admin_settings WHERE key=?").bind(key).first() as {value:string}|null;
+  if(!row?.value)return "";
+  return decryptSecret(row.value,c.env.ENCRYPTION_KEY);
+}
+async function setGatewaySecret(c:any,key:string,value:string):Promise<void>{
+  const encrypted=await encryptSecret(value,c.env.ENCRYPTION_KEY);
+  await c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES(?,?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()")
+    .bind(key,encrypted).run();
+}
+async function getGatewayFlag(c:any,key:string):Promise<string>{
+  const row=await c.env.DB.prepare("SELECT value FROM admin_settings WHERE key=?").bind(key).first() as {value:string}|null;
+  return row?.value||"";
+}
+
 async function getProviderClient(c: any, id: number): Promise<HetznerClient> {
   const row = await c.env.DB.prepare("SELECT api_token_ciphertext FROM providers WHERE id=? AND provider_type='hetzner'").bind(id).first() as {api_token_ciphertext:string} | null;
   if (!row) throw new Error("provider_not_found");
@@ -627,6 +644,111 @@ app.post("/api/admin/orders/:id/refund",async c=>{
     .bind(Number(order.wallet_amount_usd_cents||order.amount_usd_cents),"refund-order-"+id,Number(order.user_id)).run();
   await notifyOwnerAndAdmins(c.env,Number(order.user_id),`مبلغ سفارش شماره ${id} به کیف پول شما بازگردانده شد.`);
   return c.json({ok:true});
+});
+
+
+app.get("/api/payment-options",async c=>{
+  const [oxapay,nowpayments,zarinpal]=await Promise.all([
+    getGatewaySecret(c,"gateway_oxapay_api_key"),getGatewaySecret(c,"gateway_nowpayments_api_key"),getGatewaySecret(c,"gateway_zarinpal_merchant_id")
+  ]);
+  return c.json({ok:true,methods:{manual:true,oxapay:!!oxapay,nowpayments:!!nowpayments,zarinpal:!!zarinpal}});
+});
+app.get("/api/admin/gateways",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const [oxapay,nowpayments,zarinpal,currencies,sandbox]=await Promise.all([
+    getGatewaySecret(c,"gateway_oxapay_api_key"),getGatewaySecret(c,"gateway_nowpayments_api_key"),getGatewaySecret(c,"gateway_zarinpal_merchant_id"),
+    getGatewayFlag(c,"gateway_nowpayments_currencies"),getGatewayFlag(c,"gateway_zarinpal_sandbox")
+  ]);
+  return c.json({ok:true,gateways:{oxapay:!!oxapay,nowpayments:!!nowpayments,zarinpal:!!zarinpal,nowpaymentsCurrencies:currencies||"usdttrc20",zarinpalSandbox:sandbox==="1"}});
+});
+app.post("/api/admin/gateways/:provider",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const provider=c.req.param("provider");const b=await c.req.json<{apiKey?:string;merchantId?:string;payCurrencies?:string;sandbox?:boolean}>().catch(()=>({} as any));
+  if(provider==="oxapay"){
+    if(!b.apiKey||String(b.apiKey).length>500)return c.json({ok:false,error:"api_key_required"},400);
+    await setGatewaySecret(c,"gateway_oxapay_api_key",String(b.apiKey).trim());
+  }else if(provider==="nowpayments"){
+    if(!b.apiKey||String(b.apiKey).length>500)return c.json({ok:false,error:"api_key_required"},400);
+    const currencies=String(b.payCurrencies||"usdttrc20").split(",").map((x:string)=>x.trim().toLowerCase()).filter(Boolean);
+    if(!currencies.length||currencies.some((x:string)=>!/^[a-z0-9]+$/.test(x)))return c.json({ok:false,error:"invalid_pay_currencies"},400);
+    await setGatewaySecret(c,"gateway_nowpayments_api_key",String(b.apiKey).trim());
+    await c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES('gateway_nowpayments_currencies',?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()").bind([...new Set(currencies)].join(",")).run();
+  }else if(provider==="zarinpal"){
+    if(!b.merchantId||String(b.merchantId).length>100)return c.json({ok:false,error:"merchant_id_required"},400);
+    await setGatewaySecret(c,"gateway_zarinpal_merchant_id",String(b.merchantId).trim());
+    await c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES('gateway_zarinpal_sandbox',?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()").bind(b.sandbox?"1":"0").run();
+  }else return c.json({ok:false,error:"unsupported_gateway"},400);
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'gateway_configured','gateway',?, 'Gateway credentials updated')").bind(Number(admin.id),provider).run();
+  return c.json({ok:true});
+});
+
+app.post("/api/wallet/topups/crypto",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{amountUsdCents?:number;provider?:"oxapay"|"nowpayments";payCurrency?:string}>().catch(()=>({} as any));
+  const amount=Number(b.amountUsdCents),provider=b.provider;
+  if(!Number.isSafeInteger(amount)||amount<100||amount>100000000||!["oxapay","nowpayments"].includes(provider||""))return c.json({ok:false,error:"invalid_topup"},400);
+  const topup=await c.env.DB.prepare("INSERT INTO wallet_topups(user_id,amount_usd_cents,method,status) VALUES(?,?,?,'pending')").bind(Number(user.id),amount,provider).run();
+  const topupId=Number(topup.meta.last_row_id),amountUsd=amount/100,orderId="topup-"+topupId;
+  try{
+    let paymentId="",checkoutUrl:string|null=null,details:Record<string,unknown>={};
+    if(provider==="oxapay"){
+      const key=await getGatewaySecret(c,"gateway_oxapay_api_key");if(!key)throw new Error("OxaPay is not configured");
+      const invoice=await createOxaInvoice(key,amountUsd,orderId,"Wallet top-up #"+topupId);
+      paymentId=invoice.trackId;checkoutUrl=invoice.paymentUrl;details={paymentUrl:invoice.paymentUrl};
+    }else{
+      const key=await getGatewaySecret(c,"gateway_nowpayments_api_key");if(!key)throw new Error("NOWPayments is not configured");
+      const configured=(await getGatewayFlag(c,"gateway_nowpayments_currencies"))||"usdttrc20";
+      const allowed=configured.split(",").map((x:string)=>x.trim().toLowerCase()).filter(Boolean);
+      const currency=String(b.payCurrency||allowed[0]).toLowerCase();
+      if(!allowed.includes(currency))throw new Error("Selected currency is not enabled by the administrator");
+      const payment=await createNowPayment(key,amountUsd,orderId,currency,"Wallet top-up #"+topupId);
+      paymentId=payment.paymentId;details={payAddress:payment.payAddress,payAmount:payment.payAmount,payCurrency:payment.payCurrency};
+    }
+    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,currency,status,checkout_url,payment_details) VALUES(?,?,?,?,?,'USD','pending',?,?)")
+      .bind(Number(user.id),topupId,provider,paymentId,amount,checkoutUrl,JSON.stringify(details)).run();
+    return c.json({ok:true,topupId,provider,paymentId,checkoutUrl,details,amountUsdCents:amount},201);
+  }catch(e){
+    await c.env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=?").bind(e instanceof Error?e.message:"payment_create_failed",topupId).run();
+    return c.json({ok:false,error:e instanceof Error?e.message:"payment_create_failed"},502);
+  }
+});
+
+app.post("/api/wallet/topups/zarinpal",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const b=await c.req.json<{amountUsdCents?:number}>().catch(()=>({} as any));const amount=Number(b.amountUsdCents);
+  if(!Number.isSafeInteger(amount)||amount<100||amount>100000000)return c.json({ok:false,error:"invalid_topup"},400);
+  const merchant=await getGatewaySecret(c,"gateway_zarinpal_merchant_id");if(!merchant)return c.json({ok:false,error:"zarinpal_not_configured"},409);
+  const rate=await getLiveUsdtTomanRate(c.env.DB);
+  const amountToman=Math.ceil((amount/100)*rate);
+  const topup=await c.env.DB.prepare("INSERT INTO wallet_topups(user_id,amount_usd_cents,method,status,currency_rate) VALUES(?,?,'zarinpal','pending',?)").bind(Number(user.id),amount,rate).run();
+  const topupId=Number(topup.meta.last_row_id);
+  try{
+    const base=(c.env.PUBLIC_BASE_URL||new URL(c.req.url).origin).replace(/\/$/,"");
+    const sandbox=(await getGatewayFlag(c,"gateway_zarinpal_sandbox"))==="1";
+    const payment=await createZarinpalRequest(merchant,amountToman,base+"/api/payments/zarinpal/callback?topupId="+topupId,"شارژ کیف پول #"+topupId,sandbox);
+    const details={amountToman,amountRial:payment.amountRial,rate,authority:payment.authority};
+    await c.env.DB.prepare("INSERT INTO payments(user_id,wallet_topup_id,provider,provider_payment_id,amount_usd_cents,amount_local,currency,status,checkout_url,payment_details) VALUES(?,?,'zarinpal',?,?,?,'IRR','pending',?,?)")
+      .bind(Number(user.id),topupId,payment.authority,amount,payment.amountRial,payment.paymentUrl,JSON.stringify(details)).run();
+    return c.json({ok:true,topupId,checkoutUrl:payment.paymentUrl,amountToman,rate},201);
+  }catch(e){
+    await c.env.DB.prepare("UPDATE wallet_topups SET status='failed',admin_note=? WHERE id=?").bind(e instanceof Error?e.message:"zarinpal_request_failed",topupId).run();
+    return c.json({ok:false,error:e instanceof Error?e.message:"zarinpal_request_failed"},502);
+  }
+});
+
+app.get("/api/payments/zarinpal/callback",async c=>{
+  const authority=c.req.query("Authority")||"",status=c.req.query("Status")||"",topupId=Number(c.req.query("topupId"));
+  if(!authority||status.toUpperCase()!=="OK"||!Number.isSafeInteger(topupId))return c.json({ok:false,error:"payment_cancelled"},400);
+  const payment=await c.env.DB.prepare("SELECT * FROM payments WHERE provider='zarinpal' AND provider_payment_id=? AND wallet_topup_id=? AND status='pending'").bind(authority,topupId).first<Record<string,unknown>>();
+  if(!payment)return c.json({ok:false,error:"payment_not_found_or_processed"},404);
+  const merchant=await getGatewaySecret(c,"gateway_zarinpal_merchant_id"),sandbox=(await getGatewayFlag(c,"gateway_zarinpal_sandbox"))==="1";
+  try{
+    const verified=await verifyZarinpal(merchant,authority,Number(payment.amount_local),sandbox);
+    if(verified.code!==100&&verified.code!==101)return c.json({ok:false,error:"zarinpal_verification_failed",code:verified.code},400);
+    await c.env.DB.prepare("UPDATE payments SET status='confirmed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(String(verified.refId||verified.code),Number(payment.id)).run();
+    await c.env.DB.prepare("UPDATE wallet_topups SET status='approved',admin_note=? WHERE id=? AND status='pending'").bind("Zarinpal ref: "+String(verified.refId||""),topupId).run();
+    return c.json({ok:true,message:"پرداخت تأیید شد و کیف پول شارژ شد.",refId:verified.refId});
+  }catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"verification_failed"},502);}
 });
 
 app.post("/api/telegram/webhook",async c=>{
