@@ -3,7 +3,7 @@ import { decryptSecret } from "./security";
 import { HetznerClient } from "./hetzner";
 import { checkOxaStatus, checkNowStatus } from "./payments";
 
-type JobEnv = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
+type JobEnv = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; RESEND_API_KEY?: string; EMAIL_FROM?: string };
 const WARNING_BYTES = 19_500_000_000_000;
 const LIMIT_BYTES = 20_000_000_000_000;
 const EXPIRY_REMINDER_SECONDS = 48 * 3600;
@@ -25,6 +25,10 @@ export async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,messag
   if(ownerId!==null){
     const owner=await env.DB.prepare("SELECT telegram_id FROM users WHERE id=?").bind(ownerId).first<{telegram_id:string}>();
     if(owner?.telegram_id&&!owner.telegram_id.startsWith("email:"))ids.push(owner.telegram_id);
+    if(owner?.email&&env.RESEND_API_KEY&&env.EMAIL_FROM){
+      try{await fetch("https://api.resend.com/emails",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+env.RESEND_API_KEY},body:JSON.stringify({from:env.EMAIL_FROM,to:[owner.email],subject:"اطلاع‌رسانی Baluch Market",html:"<div style='font-family:Arial;direction:rtl'><p>"+String(message).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\\n/g,"<br>")+"</p></div>"})});}
+      catch(e){console.error("email_notification_failed",e);}
+    }
   }
   const admins=(env.ADMIN_TELEGRAM_IDS||"").split(",").map(x=>x.trim()).filter(Boolean);
   for(const id of [...new Set([...ids,...admins])]){
