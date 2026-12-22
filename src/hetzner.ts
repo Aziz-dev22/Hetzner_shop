@@ -87,6 +87,42 @@ export class HetznerClient {
     return result.locations || [];
   }
 
+  async createPrimaryIP(input: { name: string; type: "ipv4" | "ipv6"; location?: string; assigneeId?: number }): Promise<{ id: number; ip: string; type: string }> {
+    const payload: Record<string, unknown> = { name: input.name, type: input.type };
+    if (input.assigneeId !== undefined) {
+      payload.assignee_type = "server";
+      payload.assignee_id = input.assigneeId;
+    } else if (input.location) {
+      payload.location = input.location;
+    } else {
+      throw new Error("location_required_for_unassigned_primary_ip");
+    }
+    const result = await this.request<{ primary_ip: { id: number; ip: string; type: string } }>("/primary_ips", { method: "POST", body: JSON.stringify(payload) });
+    return result.primary_ip;
+  }
+
+  async assignPrimaryIP(ipId: number, serverId: number): Promise<void> {
+    const result = await this.request<{ action?: { id?: number } }>(`/primary_ips/${ipId}/actions/assign`, { method: "POST", body: JSON.stringify({ assignee_type: "server", assignee_id: serverId }) });
+    await this.waitAction(result.action?.id);
+  }
+
+  async unassignPrimaryIP(ipId: number): Promise<void> {
+    const result = await this.request<{ action?: { id?: number } }>(`/primary_ips/${ipId}/actions/unassign`, { method: "POST", body: "{}" });
+    await this.waitAction(result.action?.id);
+  }
+
+  private async waitAction(actionId?: number): Promise<void> {
+    if (!actionId) return;
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      const result = await this.request<{ action: { status: string; error?: { code?: string; message?: string } } }>(`/actions/${actionId}`);
+      if (result.action.status === "success") return;
+      if (result.action.status === "error") throw new Error(`Hetzner action failed: ${result.action.error?.code || "unknown"} ${result.action.error?.message || ""}`);
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+    throw new Error("Hetzner action timeout");
+  }
+
   async deletePrimaryIP(id: number): Promise<void> {
     await this.request(`/primary_ips/${id}`, { method: "DELETE" });
   }
