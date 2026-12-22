@@ -668,7 +668,7 @@ app.post("/api/products/:id/purchase",async c=>{
     await c.env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch() WHERE id=?").bind(order.id).run();
     await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END,updated_at=unixepoch() WHERE id=?").bind(id,id,id).run();
   }else{
-    const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,is_active=CASE WHEN stock-?<=0 THEN 0 ELSE is_active END,updated_at=unixepoch() WHERE id=? AND stock>=?")
+    const stock=Number(p.stock)<0?{meta:{changes:1}}:await c.env.DB.prepare("UPDATE products SET stock=stock-?,is_active=CASE WHEN stock-?<=0 THEN 0 ELSE is_active END,updated_at=unixepoch() WHERE id=? AND stock>=?")
       .bind(quantity,quantity,id,quantity).run();
     if(!stock.meta.changes){
       await releaseCoupon(c,coupon.couponId);
