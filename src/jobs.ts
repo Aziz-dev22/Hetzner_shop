@@ -42,6 +42,8 @@ export async function completeServerOrder(env:JobEnv,orderId:number):Promise<voi
   const order=await env.DB.prepare(`SELECT o.*,p.provider_id,p.server_type,p.location,p.margin_percent,p.include_ipv6 AS plan_ipv6
     FROM orders o JOIN plans p ON p.id=o.server_plan_id WHERE o.id=?`).bind(orderId).first<Record<string,unknown>>();
   if(!order||order.status==="completed"&&order.server_id)return;
+  const claim=await env.DB.prepare("UPDATE orders SET status='provisioning',updated_at=unixepoch() WHERE id=? AND (status IN ('paid','provisioning_failed') OR (status='provisioning' AND updated_at<unixepoch()-300))").bind(orderId).run();
+  if(!claim.meta.changes)return;
   const providerId=Number(order.provider_id);
   const client=await providerClient(env,providerId);
   let server:any=null;
@@ -120,6 +122,12 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
         .bind(Number(s.id)).run();
       await createAdminReview(env,Number(s.id),Number(s.owner_user_id),`⏰ مهلت سرور «${s.name}» به پایان رسیده است. برای تمدید یا حذف نیاز به بررسی ادمین دارد.`);
     }catch(e){console.error("expiry_action_failed",s.id,e);}
+  }
+
+  const retryServerOrders=await env.DB.prepare("SELECT id,user_id FROM orders WHERE server_plan_id IS NOT NULL AND (status IN ('paid','provisioning_failed') OR (status='provisioning' AND updated_at<unixepoch()-300)) ORDER BY id LIMIT 20").all<{id:number;user_id:number}>();
+  for(const order of retryServerOrders.results||[]){
+    try{await completeServerOrder(env,Number(order.id));}
+    catch(e){await env.DB.prepare("UPDATE orders SET status='provisioning_failed',updated_at=unixepoch() WHERE id=?").bind(Number(order.id)).run();await notifyOwnerAndAdmins(env,Number(order.user_id),"ساخت سرور سفارش پرداخت‌شده ناموفق بود؛ برای بررسی ادمین ثبت شد.");console.error("server_order_retry_failed",order.id,e);}
   }
 
   // Previous primary IPs are retained for 30 minutes before deletion.
