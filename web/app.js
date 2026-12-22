@@ -38,8 +38,24 @@ async function loadPlans(){
 }
 async function loadProducts(){
   const target=document.querySelector("#products");target.innerHTML="<p>در حال دریافت محصولات…</p>";
-  try{const data=await api("/api/products");target.innerHTML=data.products.length?data.products.map(p=>card(esc(p.title),`<p>${esc(p.description)}</p><strong>${money(p.price_usd_cents)}</strong><p>موجودی: ${esc(p.stock)}</p><label>تعداد <select class="product-qty" data-product="${p.id}"><option>1</option><option>2</option><option>3</option></select></label>`,`<button class="action buy-product" data-product="${p.id}">خرید با کیف پول</button>`)).join(""):"<p>فعلاً محصول فعالی وجود ندارد.</p>";target.querySelectorAll(".buy-product").forEach(btn=>btn.addEventListener("click",async()=>{const id=btn.dataset.product;const quantity=Number(target.querySelector(`.product-qty[data-product="${id}"]`).value);if(!confirm("خرید محصول از کیف پول انجام شود؟"))return;btn.disabled=true;try{const result=await api("/api/products/"+id+"/purchase",{method:"POST",body:JSON.stringify({quantity})});alert(result.status==="delivered"?"تحویل خودکار:\n"+result.delivery.join("\n"):"سفارش ثبت شد و منتظر تحویل ادمین است.");const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);}catch(e){alert(e.message);}finally{btn.disabled=false;}}));}
-  catch(e){target.textContent=e.message;}
+  try{
+    const data=await api("/api/products");
+    target.innerHTML=data.products.length?data.products.map(p=>card(esc(p.title),`<p>${esc(p.description)}</p><strong>${money(p.price_usd_cents)}</strong><p>موجودی: ${esc(p.stock)}</p><label>تعداد <select class="product-qty" data-product="${p.id}"><option>1</option><option>2</option><option>3</option></select></label><label>روش پرداخت<select class="product-method" data-product="${p.id}"><option value="wallet">کیف پول</option><option value="oxapay">OxaPay</option><option value="nowpayments">NOWPayments</option><option value="zarinpal">زرین‌پال</option></select></label><label>مبلغ استفاده از کیف پول (دلار)<input class="product-wallet" data-product="${p.id}" type="number" min="0" step="0.01" value="0"></label><label>کد تخفیف<input class="product-coupon" data-product="${p.id}" placeholder="اختیاری"></label>`,`<button class="action buy-product" data-product="${p.id}">ثبت سفارش</button>`)).join(""):"<p>فعلاً محصول فعالی وجود ندارد.</p>";
+    target.querySelectorAll(".buy-product").forEach(btn=>btn.addEventListener("click",async()=>{
+      const id=btn.dataset.product,quantity=Number(target.querySelector('.product-qty[data-product="'+id+'"]').value),provider=target.querySelector('.product-method[data-product="'+id+'"]').value;
+      const walletUseUsdCents=Math.round(Number(target.querySelector('.product-wallet[data-product="'+id+'"]').value||0)*100),couponCode=target.querySelector('.product-coupon[data-product="'+id+'"]').value.trim();
+      if(!confirm("سفارش با روش پرداخت انتخاب‌شده ثبت شود؟"))return;
+      btn.disabled=true;
+      try{
+        const result=await api("/api/products/"+id+"/checkout",{method:"POST",body:JSON.stringify({quantity,provider,walletUseUsdCents,couponCode,payCurrency:document.querySelector("#topup-currency")?.value||"usdttrc20"})});
+        if(result.status==="delivered")alert("تحویل خودکار:\\n"+(result.delivery||[]).join("\\n"));
+        else if(result.checkoutUrl){alert("فاکتور پرداخت آماده شد. پس از پرداخت، وضعیت سفارش به‌روزرسانی می‌شود.");tg?.openLink?tg.openLink(result.checkoutUrl):window.open(result.checkoutUrl,"_blank");}
+        else if(result.details?.payAddress)alert("مبلغ: "+result.details.payAmount+" "+result.details.payCurrency+"\\nآدرس: "+result.details.payAddress);
+        else alert("سفارش ثبت شد و در انتظار تحویل است.");
+        const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);loadProducts();
+      }catch(e){alert(e.message);}finally{btn.disabled=false;}
+    }));
+  }catch(e){target.textContent=e.message;}
 }
 async function loadServers(){
   const target=document.querySelector("#servers");target.innerHTML="<p>در حال دریافت سرورها…</p>";
