@@ -702,7 +702,7 @@ app.get("/api/orders/:id/delivery",async c=>{
   if(order.status!=="delivered")return c.json({ok:false,error:"not_delivered"},409);
   const rows=await c.env.DB.prepare("SELECT secret_payload FROM inventory_items WHERE order_id=? ORDER BY id").bind(id).all<{secret_payload:string}>();
   const delivery=[];for(const row of rows.results||[])delivery.push(await decryptSecret(row.secret_payload,c.env.ENCRYPTION_KEY));
-  if(order.delivery_note)delivery.push(String(order.delivery_note));
+  if(order.delivery_note)delivery.push(await decryptSecret(String(order.delivery_note),c.env.ENCRYPTION_KEY));
   return c.json({ok:true,delivery});
 });
 
@@ -858,7 +858,8 @@ app.post("/api/admin/orders/:id/deliver",async c=>{
   const order=await c.env.DB.prepare("SELECT * FROM orders WHERE id=? AND product_id IS NOT NULL AND status='paid'").bind(id).first<Record<string,unknown>>();
   if(!order)return c.json({ok:false,error:"paid_manual_order_not_found"},404);
   const note=String(b.deliveryNote||"").trim().slice(0,4000);if(!note)return c.json({ok:false,error:"delivery_note_required"},400);
-  const update=await c.env.DB.prepare("UPDATE orders SET status='delivered',delivery_note=?,delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=? AND status='paid'").bind(note,id).run();
+  const encryptedNote=await encryptSecret(note,c.env.ENCRYPTION_KEY);
+  const update=await c.env.DB.prepare("UPDATE orders SET status='delivered',delivery_note=?,delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=? AND status='paid'").bind(encryptedNote,id).run();
   if(!update.meta.changes)return c.json({ok:false,error:"order_already_processed"},409);
   await notifyOwnerAndAdmins(c.env,Number(order.user_id),`سفارش شماره ${id} تحویل داده شد. جزئیات را در بخش سفارش‌ها مشاهده کنید.`);
   return c.json({ok:true});
