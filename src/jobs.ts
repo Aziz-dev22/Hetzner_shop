@@ -164,14 +164,18 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
         }else if(orderId!==null){
           const order=await env.DB.prepare("SELECT o.*,p.delivery_method,p.title FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.id=?").bind(orderId).first<Record<string,unknown>>();
           if(!order||order.status!=="pending_payment")continue;
-          if(order.product_id!==null&&order.delivery_method==="automatic"){
+          if(order.server_plan_id!==null){
+            await env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+            try{await completeServerOrder(env,orderId);}catch(e){await env.DB.prepare("UPDATE orders SET status='provisioning_failed',updated_at=unixepoch() WHERE id=?").bind(orderId).run();await notifyOwnerAndAdmins(env,Number(order.user_id),"پرداخت تأیید شد اما ساخت سرور با خطا روبه‌رو شد؛ درخواست برای بررسی ادمین ثبت شد.");console.error("server_order_fulfillment_failed",orderId,e);}
+          }else if(order.product_id!==null&&order.delivery_method==="automatic"){
             await env.DB.prepare("UPDATE inventory_items SET status='delivered',delivered_at=unixepoch() WHERE order_id=? AND status='reserved'").bind(orderId).run();
             await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END,updated_at=unixepoch() WHERE id=?").bind(Number(order.product_id),Number(order.product_id),Number(order.product_id)).run();
             await env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+            await notifyOwnerAndAdmins(env,Number(order.user_id),"پرداخت سفارش شماره "+orderId+" تأیید و تحویل خودکار انجام شد.");
           }else{
             await env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(orderId).run();
+            await notifyOwnerAndAdmins(env,Number(order.user_id),"پرداخت سفارش شماره "+orderId+" تأیید شد و در انتظار تحویل ادمین است.");
           }
-          await notifyOwnerAndAdmins(env,Number(order.user_id),`پرداخت سفارش شماره ${orderId} تأیید شد. وضعیت سفارش: ${order.delivery_method==="automatic"?"تحویل خودکار انجام شد":"در انتظار تحویل ادمین"}.`);
         }
       }else if(failed){
         const claimed=await env.DB.prepare("UPDATE payments SET status='failed',raw_status=?,updated_at=unixepoch() WHERE id=? AND status='pending'").bind(status||"timeout",Number(payment.id)).run();
