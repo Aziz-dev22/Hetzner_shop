@@ -231,11 +231,12 @@ app.post("/api/servers/purchase",async c=>{
       c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,owner_user_id,plan_id,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,monthly_price_usd_cents,margin_percent,protected_from_automation,last_synced_at)
         VALUES(?,?,'hetzner',?,?,?,?,?,?,?,?,?,20000000000000,?,?,0,unixepoch())`)
         .bind(String(server.id),Number(plan.provider_id),Number(user.id),planId,server.name,String(plan.server_type),String(plan.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expiresAt,pricing.amountUsdCents,Number(plan.margin_percent)),
-      c.env.DB.prepare(`INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days)
-        VALUES(?,?,'completed','wallet',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?)`)
-        .bind(Number(user.id),amount,Number(plan.provider_id),String(server.id),days),
+      c.env.DB.prepare(`INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days,coupon_id)
+        VALUES(?,?,'completed','wallet',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?,?)`)
+        .bind(Number(user.id),amount,Number(plan.provider_id),String(server.id),days,coupon.couponId),
       ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_purchase',? FROM users WHERE id=?").bind(-amount,"خرید سرور "+server.name,Number(user.id))]:[])
     ]);
+    const orderId=Number(batch[1]?.meta?.last_row_id||0);await recordCoupon(c,coupon.couponId,Number(user.id),orderId);
     await notifyOwnerAndAdmins(c.env,Number(user.id),`✅ سرور ${server.name} ساخته شد. IP: ${server.public_net?.ipv4?.ip||"در حال تخصیص"}`);
     return c.json({ok:true,server:{id:server.id,name:server.name,ipv4:server.public_net?.ipv4?.ip||null,ipv6:server.public_net?.ipv6?.ip||null,status:server.status},amountUsdCents:amount,days});
   }catch(e){
