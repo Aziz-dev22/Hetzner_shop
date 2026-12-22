@@ -22,14 +22,14 @@ async function requireAdmin(c: any): Promise<SessionUser | Response> {
   return user;
 }
 async function getProviderClient(c: any, id: number): Promise<HetznerClient> {
-  const row = await c.env.DB.prepare("SELECT api_token_ciphertext FROM providers WHERE id=? AND provider_type='hetzner'").bind(id).first<{api_token_ciphertext:string}>();
+  const row = await c.env.DB.prepare("SELECT api_token_ciphertext FROM providers WHERE id=? AND provider_type='hetzner'").bind(id).first() as {api_token_ciphertext:string} | null;
   if (!row) throw new Error("provider_not_found");
   return new HetznerClient(await decryptSecret(row.api_token_ciphertext, c.env.ENCRYPTION_KEY));
 }
 
 app.get("/api/health", c => c.json({ok:true,service:"baluch-market-serverless",environment:c.env.APP_ENV||"unknown"}));
 app.post("/api/auth/telegram", async c => {
-  const body=await c.req.json<{initData?:string}>().catch(()=>({}));
+  const body=await c.req.json<{initData?:string}>().catch(()=>({} as any));
   const result=await resolveTelegramUser(c.env.DB,body.initData||"",c.env.BOT_TOKEN,c.env.ADMIN_TELEGRAM_IDS||"");
   if("error" in result)return c.json({ok:false,error:result.error},401);
   return c.json({ok:true,user:result.user});
@@ -48,7 +48,7 @@ app.get("/api/servers",async c=>{
 });
 app.post("/api/servers/:id/action",async c=>{
   const u=await authenticate(c);if(u instanceof Response)return u;
-  const id=Number(c.req.param("id"));const body=await c.req.json<{action?:string}>().catch(()=>({}));
+  const id=Number(c.req.param("id"));const body=await c.req.json<{action?:string}>().catch(()=>({} as any));
   const actions=["poweron","poweroff","reboot","reset_password","delete"];
   if(!Number.isSafeInteger(id)||id<=0||!actions.includes(body.action||""))return c.json({ok:false,error:"invalid_request"},400);
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
@@ -89,7 +89,7 @@ app.get("/api/admin/users",async c=>{
 });
 app.post("/api/admin/users/:id/wallet",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{amountUsdCents?:number;description?:string}>().catch(()=>({}));const amount=Number(b.amountUsdCents);
+  const id=Number(c.req.param("id"));const b=await c.req.json<{amountUsdCents?:number;description?:string}>().catch(()=>({} as any));const amount=Number(b.amountUsdCents);
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(amount)||amount===0||Math.abs(amount)>100000000)return c.json({ok:false,error:"invalid_amount"},400);
   const update=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents+?>=0").bind(amount,id,amount).run();
   if(!update.meta.changes)return c.json({ok:false,error:"user_not_found_or_negative_balance"},409);
@@ -99,7 +99,7 @@ app.post("/api/admin/users/:id/wallet",async c=>{
 app.get("/api/admin/providers",async c=>{const u=await requireAdmin(c);if(u instanceof Response)return u;const rows=await c.env.DB.prepare("SELECT id,name,provider_type,is_active,sales_enabled,priority,created_at FROM providers ORDER BY priority,id").all();return c.json({ok:true,providers:rows.results});});
 app.post("/api/admin/providers",async c=>{
   const u=await requireAdmin(c);if(u instanceof Response)return u;
-  const b=await c.req.json<{name?:string;token?:string;priority?:number}>().catch(()=>({}));const name=(b.name||"").trim(),token=(b.token||"").trim();
+  const b=await c.req.json<{name?:string;token?:string;priority?:number}>().catch(()=>({} as any));const name=(b.name||"").trim(),token=(b.token||"").trim();
   if(!name||!token||name.length>80||token.length>300)return c.json({ok:false,error:"name_and_token_required"},400);
   const encrypted=await encryptSecret(token,c.env.ENCRYPTION_KEY);
   const r=await c.env.DB.prepare("INSERT INTO providers(name,provider_type,api_token_ciphertext,priority) VALUES(?,'hetzner',?,?)").bind(name,encrypted,Number.isSafeInteger(b.priority)?b.priority:100).run();
@@ -134,7 +134,7 @@ app.get("/api/plans",async c=>{
 
 app.post("/api/admin/plans",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const b=await c.req.json<{providerId?:number;serverType?:string;location?:string;displayName?:string;marginPercent?:number;includeIpv6?:boolean}>().catch(()=>({}));
+  const b=await c.req.json<{providerId?:number;serverType?:string;location?:string;displayName?:string;marginPercent?:number;includeIpv6?:boolean}>().catch(()=>({} as any));
   const providerId=Number(b.providerId),serverType=(b.serverType||"").trim(),location=(b.location||"").trim(),displayName=(b.displayName||"").trim(),margin=Number(b.marginPercent??20);
   if(!Number.isSafeInteger(providerId)||providerId<=0||!serverType||!location||!displayName||!Number.isFinite(margin)||margin<0||margin>500)return c.json({ok:false,error:"invalid_plan"},400);
   try{
@@ -150,7 +150,7 @@ app.post("/api/admin/plans",async c=>{
 
 app.post("/api/servers/purchase",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean}>().catch(()=>({}));
+  const b=await c.req.json<{planId?:number;days?:number;image?:string;name?:string;includeIpv6?:boolean}>().catch(()=>({} as any));
   const planId=Number(b.planId),days=Number(b.days||30),image=(b.image||"ubuntu-24.04").trim(),name=(b.name||"baluch-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
   if(!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
   const plan=await c.env.DB.prepare(`SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1`).bind(planId).first<Record<string,unknown>>();
@@ -196,7 +196,7 @@ app.post("/api/servers/purchase",async c=>{
 
 app.post("/api/servers/:id/renew",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number}>().catch(()=>({}));const days=Number(b.days);
+  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number}>().catch(()=>({} as any));const days=Number(b.days);
   if(!Number.isSafeInteger(id)||id<=0||![1,3,7,30].includes(days))return c.json({ok:false,error:"invalid_renewal"},400);
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
@@ -225,7 +225,7 @@ app.post("/api/servers/:id/renew",async c=>{
 
 app.post("/api/admin/servers/:id/expiry-adjust",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number;direction?:"increase"|"decrease";settleWallet?:boolean}>().catch(()=>({}));
+  const id=Number(c.req.param("id"));const b=await c.req.json<{days?:number;direction?:"increase"|"decrease";settleWallet?:boolean}>().catch(()=>({} as any));
   const days=Number(b.days);if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(days)||days<=0||days>3650||!["increase","decrease"].includes(b.direction||""))return c.json({ok:false,error:"invalid_adjustment"},400);
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();if(!s)return c.json({ok:false,error:"server_not_found"},404);
   const delta=(b.direction==="increase"?1:-1)*days*86400;const expiry=Math.max(0,Number(s.expires_at||Math.floor(Date.now()/1000))+delta);
@@ -241,7 +241,7 @@ app.post("/api/admin/servers/:id/expiry-adjust",async c=>{
 
 app.post("/api/admin/servers/:id/transfer",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({}));
+  const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({} as any));
   const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^\\d{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
   const target=await c.env.DB.prepare("SELECT id FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number}>();if(!target)return c.json({ok:false,error:"user_not_found_or_not_started_bot"},404);
   const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=0,updated_at=unixepoch() WHERE id=?").bind(target.id,id).run();
@@ -278,7 +278,7 @@ app.get("/api/admin/server-actions",async c=>{
 });
 app.post("/api/admin/server-actions/:id/resolve",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const actionId=Number(c.req.param("id"));const b=await c.req.json<{decision?:"delete"|"dismiss"}>().catch(()=>({}));
+  const actionId=Number(c.req.param("id"));const b=await c.req.json<{decision?:"delete"|"dismiss"}>().catch(()=>({} as any));
   if(!Number.isSafeInteger(actionId)||actionId<=0||!["delete","dismiss"].includes(b.decision||""))return c.json({ok:false,error:"invalid_request"},400);
   const action=await c.env.DB.prepare("SELECT * FROM server_actions WHERE id=? AND status='pending'").bind(actionId).first<Record<string,unknown>>();
   if(!action)return c.json({ok:false,error:"action_not_found"},404);
@@ -375,7 +375,7 @@ app.get("/api/admin/ips",async c=>{
 
 app.post("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({}));
+  const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({} as any));
   const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=Number(b.stock||0);
   if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||stock<0||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
   const r=await c.env.DB.prepare("INSERT INTO products(category,title,description,price_usd_cents,stock,image_url,delivery_method) VALUES(?,?,?,?,?,?,?)")
@@ -386,7 +386,7 @@ app.post("/api/admin/products",async c=>{
 });
 app.post("/api/admin/products/:id/inventory",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{items?:string[]}>().catch(()=>({}));
+  const id=Number(c.req.param("id"));const b=await c.req.json<{items?:string[]}>().catch(()=>({} as any));
   const items=(b.items||[]).map(x=>String(x).trim()).filter(Boolean).slice(0,200);
   if(!Number.isSafeInteger(id)||id<=0||!items.length)return c.json({ok:false,error:"inventory_items_required"},400);
   const product=await c.env.DB.prepare("SELECT id,delivery_method FROM products WHERE id=?").bind(id).first<{id:number;delivery_method:string}>();
@@ -401,7 +401,7 @@ app.post("/api/admin/products/:id/inventory",async c=>{
 });
 app.post("/api/products/:id/purchase",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
-  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number}>().catch(()=>({}));const quantity=Number(b.quantity||1);
+  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number}>().catch(()=>({} as any));const quantity=Number(b.quantity||1);
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10)return c.json({ok:false,error:"invalid_order"},400);
   const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
   if(!p)return c.json({ok:false,error:"product_unavailable"},404);
