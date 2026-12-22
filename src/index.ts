@@ -23,6 +23,28 @@ async function requireAdmin(c: any): Promise<SessionUser | Response> {
   return user;
 }
 
+
+type CouponReservation={couponId:number|null;discountUsdCents:number;error?:string};
+async function reserveCoupon(c:any,code:string|undefined,scope:string,userId:number,subtotal:number):Promise<CouponReservation>{
+  const normalized=String(code||"").trim().toUpperCase();
+  if(!normalized)return {couponId:null,discountUsdCents:0};
+  const coupon=await c.env.DB.prepare("SELECT * FROM coupons WHERE code=? COLLATE NOCASE AND is_active=1").bind(normalized).first() as any;
+  if(!coupon)return {couponId:null,discountUsdCents:0,error:"کد تخفیف معتبر نیست."};
+  if(coupon.applies_to!=="all"&&coupon.applies_to!==scope&&!(scope.startsWith("server")&&coupon.applies_to==="servers"))return {couponId:null,discountUsdCents:0,error:"این کد تخفیف برای این نوع خرید قابل استفاده نیست."};
+  if(coupon.expires_at&&Number(coupon.expires_at)<=Math.floor(Date.now()/1000))return {couponId:null,discountUsdCents:0,error:"مهلت استفاده از کد تخفیف تمام شده است."};
+  if(coupon.max_uses!==null&&Number(coupon.used_count)>=Number(coupon.max_uses))return {couponId:null,discountUsdCents:0,error:"ظرفیت استفاده از کد تخفیف تکمیل شده است."};
+  if(coupon.max_uses_per_user!==null){
+    const used=await c.env.DB.prepare("SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id=? AND user_id=?").bind(Number(coupon.id),userId).first() as any;
+    if(Number(used?.count||0)>=Number(coupon.max_uses_per_user))return {couponId:null,discountUsdCents:0,error:"سقف استفاده شما از این کد تخفیف تکمیل شده است."};
+  }
+  const discount=Math.min(subtotal,Math.max(0,Number(coupon.discount_usd_cents||0)>0?Number(coupon.discount_usd_cents):Math.floor(subtotal*Number(coupon.discount_percent||0)/100)));
+  const reserved=await c.env.DB.prepare("UPDATE coupons SET used_count=used_count+1 WHERE id=? AND is_active=1 AND (max_uses IS NULL OR used_count<max_uses) AND (expires_at IS NULL OR expires_at>unixepoch())").bind(Number(coupon.id)).run();
+  if(!reserved.meta.changes)return {couponId:null,discountUsdCents:0,error:"کد تخفیف هم‌اکنون به سقف استفاده رسیده است."};
+  return {couponId:Number(coupon.id),discountUsdCents:discount};
+}
+async function releaseCoupon(c:any,couponId:number|null){if(couponId!==null)await c.env.DB.prepare("UPDATE coupons SET used_count=CASE WHEN used_count>0 THEN used_count-1 ELSE 0 END WHERE id=?").bind(couponId).run();}
+async function recordCoupon(c:any,couponId:number|null,userId:number,orderId:number){if(couponId!==null)await c.env.DB.prepare("INSERT OR IGNORE INTO coupon_redemptions(coupon_id,user_id,order_id) VALUES(?,?,?)").bind(couponId,userId,orderId).run();}
+
 async function getGatewaySecret(c:any,key:string):Promise<string>{
   const row=await c.env.DB.prepare("SELECT value FROM admin_settings WHERE key=?").bind(key).first() as {value:string}|null;
   if(!row?.value)return "";
@@ -787,6 +809,49 @@ app.post("/api/admin/plans/:id/settings",async c=>{
   await c.env.DB.prepare("UPDATE plans SET is_active=COALESCE(?,is_active),sort_order=COALESCE(?,sort_order),display_name=COALESCE(?,display_name),margin_percent=COALESCE(?,margin_percent),updated_at=unixepoch() WHERE id=?")
     .bind(typeof b.isActive==="boolean"?(b.isActive?1:0):null,Number.isSafeInteger(b.sortOrder)?b.sortOrder:null,b.displayName?String(b.displayName).slice(0,100):null,Number.isFinite(b.marginPercent)?b.marginPercent:null,id).run();
   return c.json({ok:true});
+});
+
+app.get("/api/admin/coupons",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare("SELECT * FROM coupons ORDER BY created_at DESC LIMIT 200").all();
+  return c.json({ok:true,coupons:rows.results});
+});
+app.post("/api/admin/coupons",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{code?:string;discountPercent?:number;discountUsdCents?:number;appliesTo?:string;maxUses?:number|null;maxUsesPerUser?:number|null;expiresAt?:number|null}>().catch(()=>({} as any));
+  const code=String(b.code||"").trim().toUpperCase(),percent=Number(b.discountPercent||0),fixed=Number(b.discountUsdCents||0);
+  if(!/^[A-Z0-9_-]{3,32}$/.test(code)||percent<0||percent>100||fixed<0||!Number.isSafeInteger(fixed)||percent>0&&fixed>0)return c.json({ok:false,error:"invalid_coupon"},400);
+  const scope=String(b.appliesTo||"all");
+  if(!["all","servers","server_purchase","server_renewal","product_purchase","renewal"].includes(scope))return c.json({ok:false,error:"invalid_scope"},400);
+  const maxUses=b.maxUses==null?null:Number(b.maxUses),perUser=b.maxUsesPerUser==null?null:Number(b.maxUsesPerUser);
+  if(maxUses!==null&&(!Number.isSafeInteger(maxUses)||maxUses<1)||perUser!==null&&(!Number.isSafeInteger(perUser)||perUser<1))return c.json({ok:false,error:"invalid_use_limit"},400);
+  const expires=b.expiresAt==null?null:Number(b.expiresAt);
+  if(expires!==null&&(!Number.isSafeInteger(expires)||expires<=Math.floor(Date.now()/1000)))return c.json({ok:false,error:"invalid_expiry"},400);
+  try{
+    const r=await c.env.DB.prepare("INSERT INTO coupons(code,discount_percent,discount_usd_cents,applies_to,max_uses,max_uses_per_user,expires_at) VALUES(?,?,?,?,?,?,?)").bind(code,percent,fixed,scope,maxUses,perUser,expires).run();
+    await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'coupon_created','coupon',?,?)").bind(Number(admin.id),String(r.meta.last_row_id),code).run();
+    return c.json({ok:true,id:r.meta.last_row_id},201);
+  }catch{return c.json({ok:false,error:"coupon_code_already_exists"},409);}
+});
+app.post("/api/admin/coupons/:id/active",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{active?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  await c.env.DB.prepare("UPDATE coupons SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();
+  return c.json({ok:true});
+});
+app.get("/api/coupons/validate",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const code=c.req.query("code")||"",scope=c.req.query("scope")||"product_purchase",amount=Number(c.req.query("amountUsdCents")||0);
+  if(!Number.isSafeInteger(amount)||amount<=0)return c.json({ok:false,error:"invalid_amount"},400);
+  const coupon=await c.env.DB.prepare("SELECT * FROM coupons WHERE code=? COLLATE NOCASE AND is_active=1").bind(code.trim()).first() as any;
+  if(!coupon)return c.json({ok:false,error:"invalid_coupon"},404);
+  if(coupon.applies_to!=="all"&&coupon.applies_to!==scope&&!(scope.startsWith("server")&&coupon.applies_to==="servers"))return c.json({ok:false,error:"scope_mismatch"},400);
+  if(coupon.expires_at&&Number(coupon.expires_at)<=Math.floor(Date.now()/1000)||coupon.max_uses!==null&&Number(coupon.used_count)>=Number(coupon.max_uses))return c.json({ok:false,error:"coupon_expired_or_exhausted"},409);
+  const used=await c.env.DB.prepare("SELECT COUNT(*) AS count FROM coupon_redemptions WHERE coupon_id=? AND user_id=?").bind(Number(coupon.id),Number(user.id)).first() as any;
+  if(coupon.max_uses_per_user!==null&&Number(used?.count||0)>=Number(coupon.max_uses_per_user))return c.json({ok:false,error:"user_limit_reached"},409);
+  const discount=Math.min(amount,Number(coupon.discount_usd_cents||0)>0?Number(coupon.discount_usd_cents):Math.floor(amount*Number(coupon.discount_percent||0)/100));
+  return c.json({ok:true,discountUsdCents:discount,totalUsdCents:amount-discount});
 });
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
