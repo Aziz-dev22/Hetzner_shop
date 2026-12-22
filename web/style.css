@@ -4,3 +4,5 @@
 .data-card label{display:block;color:#9eb3c8;font-size:11px;margin:10px 0}.data-card input,.data-card select,.data-card textarea,.renew-days{display:block;width:100%;margin-top:7px;background:#0d1826;border:1px solid #2a4057;border-radius:10px;padding:11px;color:#eef3fb;font:inherit;font-size:11px}.data-card textarea{min-height:90px;resize:vertical}.data-card button{margin-top:12px}.address{direction:ltr;word-break:break-all;background:#0a1421;border-radius:10px;padding:12px;color:#55d5b0}.actions select.renew-days{width:auto;min-width:120px;margin:0}
 
 .product-image{display:block;width:100%;max-height:180px;object-fit:cover;border-radius:12px;margin:0 0 12px}.data-card input[type=checkbox]{display:inline-block;width:auto;margin-left:6px}
+
+#enamad-badge img{max-width:110px;max-height:120px;object-fit:contain;margin:18px auto;display:block}.custom-link{display:inline-block;text-decoration:none}
