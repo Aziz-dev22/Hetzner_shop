@@ -277,7 +277,7 @@ app.post("/api/admin/providers/:id/sync",async c=>{
     await c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,imported,protected_from_automation,last_synced_at,updated_at)
     VALUES(?,?,'hetzner',?,?,?,?,?,?,unixepoch()+2592000,20000000000000,1,0,unixepoch(),unixepoch())
     ON CONFLICT(provider_id,hetzner_server_id) DO UPDATE SET provider_id=excluded.provider_id,provider_type='hetzner',name=excluded.name,server_type=excluded.server_type,location=excluded.location,ipv4=excluded.ipv4,ipv6=excluded.ipv6,status=excluded.status,expires_at=COALESCE(servers.expires_at,unixepoch()+2592000),traffic_limit_bytes=COALESCE(servers.traffic_limit_bytes,20000000000000),imported=1,last_synced_at=unixepoch(),updated_at=unixepoch()`)
-    .bind(String(s.id),pid,s.name,s.server_type?.name||null,s.datacenter?.location?.name||null,s.public_net?.ipv4?.ip||null,s.public_net?.ipv6?.ip||null,s.status).run();
+    .bind(String(s.id),pid,s.name,s.server_type?.name||null,(s.location?.name||s.datacenter?.location?.name)||null,s.public_net?.ipv4?.ip||null,s.public_net?.ipv6?.ip||null,s.status).run();
   }return c.json({ok:true,synced:servers.length});}catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"sync_failed"},502);}
 });
 
@@ -460,7 +460,11 @@ app.post("/api/servers/:id/ipv6",async c=>{
   if(s.ipv6)return c.json({ok:true,ipv6:s.ipv6,alreadyAssigned:true});
   try{
     const client=await getProviderClient(c,Number(s.provider_id));
-    const ip=await client.createPrimaryIP({name:`ipv6-server-${s.hetzner_server_id}`,type:"ipv6",assigneeId:Number(s.hetzner_server_id)});
+    const live=await client.getServer(Number(s.hetzner_server_id));
+    if(live.status!=="off")return c.json({ok:false,error:"server_must_be_powered_off_for_primary_ipv6"},409);
+    const location=live.location?.name||s.location||live.datacenter?.location?.name;
+    if(!location)return c.json({ok:false,error:"server_location_unavailable"},409);
+    const ip=await client.createPrimaryIP({name:`ipv6-server-${s.hetzner_server_id}`,type:"ipv6",location,assigneeId:Number(s.hetzner_server_id)});
     await c.env.DB.prepare("UPDATE servers SET ipv6=?,updated_at=unixepoch() WHERE id=?").bind(ip.ip,id).run();
     await c.env.DB.prepare("INSERT INTO ip_assets(provider_id,hetzner_ip_id,ip_address,ip_type,location,server_id,owner_user_id,status) VALUES(?,?,?,'ipv6',?,?,?,'assigned') ON CONFLICT(provider_id,ip_address) DO UPDATE SET hetzner_ip_id=excluded.hetzner_ip_id,server_id=excluded.server_id,owner_user_id=excluded.owner_user_id,status='assigned',updated_at=unixepoch()")
       .bind(Number(s.provider_id),String(ip.id),ip.ip,String(s.location||""),id,s.owner_user_id?Number(s.owner_user_id):null).run();
