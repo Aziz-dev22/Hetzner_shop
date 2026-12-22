@@ -203,7 +203,7 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
               if(product?.delivery_method==="automatic"){
                 await env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL,delivered_at=NULL WHERE order_id=? AND status='reserved'").bind(orderId).run();
                 await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1,updated_at=unixepoch() WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
-              }else await env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1,updated_at=unixepoch() WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+              }else await env.DB.prepare("UPDATE products SET stock=CASE WHEN stock<0 THEN stock ELSE stock+? END,is_active=1,updated_at=unixepoch() WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
             }
             const walletRefund=Number(order.wallet_amount_usd_cents||0);
             if(walletRefund>0){
@@ -237,7 +237,7 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
         if(product?.delivery_method==="automatic"){
           await env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(Number(order.id)).run();
           await env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1 WHERE id=?").bind(Number(order.product_id),Number(order.product_id)).run();
-        }else await env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1 WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
+        }else await env.DB.prepare("UPDATE products SET stock=CASE WHEN stock<0 THEN stock ELSE stock+? END,is_active=1 WHERE id=?").bind(Number(order.quantity||1),Number(order.product_id)).run();
       }
       const refund=Number(order.wallet_amount_usd_cents||0);
       if(refund>0){
