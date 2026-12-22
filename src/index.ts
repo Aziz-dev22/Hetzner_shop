@@ -256,6 +256,19 @@ app.get("/api/plans",async c=>{
   return c.json({ok:true,plans});
 });
 
+app.get("/api/admin/plans",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare("SELECT p.*,v.name AS provider_name FROM plans p JOIN providers v ON v.id=p.provider_id ORDER BY p.id DESC").all();
+  return c.json({ok:true,plans:rows.results});
+});
+app.post("/api/admin/plans/:id/active",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id")),b=await c.req.json<{active?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  await c.env.DB.prepare("UPDATE plans SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'plan_status_changed','plan',?,?)").bind(Number(admin.id),String(id),String(b.active)).run();
+  return c.json({ok:true});
+});
 app.post("/api/admin/plans",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{providerId?:number;serverType?:string;location?:string;displayName?:string;marginPercent?:number;includeIpv6?:boolean}>().catch(()=>({} as any));
