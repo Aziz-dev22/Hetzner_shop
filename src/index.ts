@@ -876,6 +876,30 @@ app.get("/api/coupons/validate",async c=>{
   const discount=Math.min(amount,Number(coupon.discount_usd_cents||0)>0?Number(coupon.discount_usd_cents):Math.floor(amount*Number(coupon.discount_percent||0)/100));
   return c.json({ok:true,discountUsdCents:discount,totalUsdCents:amount-discount});
 });
+
+app.get("/api/admin/telegram/webhook",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const response=await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/getWebhookInfo");
+  const data=await response.json().catch(()=>({})) as any;
+  if(!response.ok||!data.ok)return c.json({ok:false,error:data.description||"telegram_api_error"},502);
+  return c.json({ok:true,webhook:data.result});
+});
+app.post("/api/admin/telegram/webhook",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const base=(c.env.PUBLIC_BASE_URL||"").replace(/\/$/,"");
+  if(!base)return c.json({ok:false,error:"PUBLIC_BASE_URL_not_configured"},409);
+  const response=await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/setWebhook",{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({url:base+"/api/telegram/webhook",secret_token:c.env.TELEGRAM_WEBHOOK_SECRET,allowed_updates:["message","callback_query"]})
+  });
+  const data=await response.json().catch(()=>({})) as any;
+  if(!response.ok||!data.ok)return c.json({ok:false,error:data.description||"telegram_api_error"},502);
+  await fetch("https://api.telegram.org/bot"+c.env.BOT_TOKEN+"/setMyCommands",{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({commands:[{command:"start",description:"ورود به فروشگاه"},{command:"servers",description:"سرورهای من"},{command:"wallet",description:"موجودی کیف پول"},{command:"help",description:"راهنما"}]})
+  });
+  return c.json({ok:true,webhookUrl:base+"/api/telegram/webhook"});
+});
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
