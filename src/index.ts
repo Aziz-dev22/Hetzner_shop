@@ -694,6 +694,11 @@ app.post("/api/admin/servers/purchase",async c=>{
 });
 
 
+app.get("/api/wallet/topups",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const rows=await c.env.DB.prepare("SELECT id,amount_usd_cents,method,status,admin_note,created_at,reviewed_at FROM wallet_topups WHERE user_id=? ORDER BY created_at DESC LIMIT 50").bind(Number(user.id)).all();
+  return c.json({ok:true,topups:rows.results});
+});
 app.post("/api/wallet/topups/manual",async c=>{
   const user=await authenticate(c);if(user instanceof Response)return user;
   const b=await c.req.json<{amountUsdCents?:number;receiptUrl?:string}>().catch(()=>({} as any));
