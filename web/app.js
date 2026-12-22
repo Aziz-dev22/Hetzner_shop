@@ -225,13 +225,13 @@ async function setAuthenticatedUser(user){
   currentUser=user;statusEl.textContent="متصل";statusEl.style.color="#55d5b0";
   walletEl.textContent=money(currentUser.wallet_balance_usd_cents);
   document.querySelector("#email-login").classList.add("hidden");
-  document.querySelectorAll(".tabs,.view").forEach(el=>el.classList.remove("hidden"));
+  document.querySelector("nav.tabs").classList.remove("hidden");document.querySelector("#view-home").classList.remove("hidden");
   if(currentUser.role==="admin")document.querySelector(".admin-only").classList.remove("hidden");
   document.querySelector(".welcome h1").textContent="سلام "+(currentUser.first_name||"")+"، خوش آمدید 👋";
 }
 function showEmailLogin(){
   statusEl.textContent="ورود با ایمیل";
-  document.querySelectorAll(".tabs,.view").forEach(el=>el.classList.add("hidden"));
+  document.querySelector("nav.tabs").classList.add("hidden");document.querySelectorAll(".view").forEach(el=>el.classList.add("hidden"));
   document.querySelector("#email-login").classList.remove("hidden");
 }
 document.querySelector("#email-request").addEventListener("click",async()=>{
