@@ -5,12 +5,14 @@ import { HetznerClient } from "./hetzner";
 type JobEnv = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
 const WARNING_BYTES = 19_500_000_000_000;
 const LIMIT_BYTES = 20_000_000_000_000;
+const EXPIRY_REMINDER_SECONDS = 48 * 3600;
 
 async function sendTelegram(token:string,chatId:string,text:string):Promise<void>{
-  await fetch(`https://api.telegram.org/bot${token}/sendMessage`,{
+  const response=await fetch(`https://api.telegram.org/bot${token}/sendMessage`,{
     method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify({chat_id:chatId,text,disable_web_page_preview:true})
   });
+  if(!response.ok)throw new Error(`Telegram notification failed: ${response.status}`);
 }
 async function providerClient(env:JobEnv,providerId:number):Promise<HetznerClient>{
   const row=await env.DB.prepare("SELECT api_token_ciphertext FROM providers WHERE id=?").bind(providerId).first<{api_token_ciphertext:string}>();
@@ -28,32 +30,79 @@ export async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,messag
     try{await sendTelegram(env.BOT_TOKEN,id,message);}catch(e){console.error("notify_failed",e);}
   }
 }
+async function createAdminReview(env:JobEnv,serverId:number,ownerId:number|null,reason:string){
+  await env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details) VALUES(?,NULL,'review_delete','pending',?)")
+    .bind(serverId,reason).run();
+  await notifyOwnerAndAdmins(env,ownerId,reason+"\nسرور خاموش شده و تا تأیید ادمین حذف نخواهد شد.");
+}
+
 export async function runScheduledJobs(env:JobEnv):Promise<void>{
   const now=Math.floor(Date.now()/1000);
-  const expiring=await env.DB.prepare(`SELECT id,hetzner_server_id,provider_id,owner_user_id,name,expires_at,pending_admin_action
-    FROM servers WHERE expires_at IS NOT NULL AND expires_at<=? AND status NOT IN ('deleted','off','stopped') AND protected_from_automation=0`).bind(now).all<Record<string,unknown>>();
-  for(const s of expiring.results||[]){
+
+  // Pull authoritative traffic counters from each Hetzner server.
+  const monitored=await env.DB.prepare(`SELECT id,hetzner_server_id,provider_id,owner_user_id,name,traffic_warning_sent
+    FROM servers WHERE provider_id IS NOT NULL AND owner_user_id IS NOT NULL
+    AND protected_from_automation=0 AND admin_reactivated=0
+    AND pending_admin_action IS NULL AND status!='deleted'`).all<Record<string,unknown>>();
+  for(const s of monitored.results||[]){
+    try{
+      const client=await providerClient(env,Number(s.provider_id));
+      const live=await client.getServer(Number(s.hetzner_server_id));
+      const incoming=Math.max(0,Number(live.ingoing_traffic||0));
+      const outgoing=Math.max(0,Number(live.outgoing_traffic||0));
+      const total=incoming+outgoing;
+      await env.DB.prepare("UPDATE servers SET traffic_in_bytes=?,traffic_out_bytes=?,traffic_used_bytes=?,traffic_limit_bytes=?,last_synced_at=unixepoch(),updated_at=unixepoch() WHERE id=?")
+        .bind(incoming,outgoing,total,LIMIT_BYTES,Number(s.id)).run();
+
+      if(total>=LIMIT_BYTES){
+        if(live.status!=="off")await client.serverAction(Number(s.hetzner_server_id),"poweroff");
+        await env.DB.prepare("UPDATE servers SET status='off',pending_admin_action='quota_limit_review',quota_warning_sent_at=COALESCE(quota_warning_sent_at,unixepoch()),updated_at=unixepoch() WHERE id=?")
+          .bind(Number(s.id)).run();
+        await createAdminReview(env,Number(s.id),Number(s.owner_user_id),`⛔ سقف قطعی ترافیک سرور «${s.name}» به ۲۰ ترابایت رسیده است.`);
+      }else if(total>=WARNING_BYTES&&!s.traffic_warning_sent){
+        await env.DB.prepare("UPDATE servers SET traffic_warning_sent=1,quota_warning_sent_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
+        await notifyOwnerAndAdmins(env,Number(s.owner_user_id),`⚠️ هشدار مصرف سرور «${s.name}»: ${(total/1e12).toFixed(2)} ترابایت از سقف ۲۰ ترابایت مصرف شده است. در ۱۹٫۵ ترابایت فقط هشدار ارسال می‌شود؛ با رسیدن به ۲۰ ترابایت سرور خاموش و به ادمین ارجاع می‌شود.`);
+      }
+    }catch(e){console.error("traffic_sync_failed",s.id,e);}
+  }
+
+  // Send a one-time reminder 48 hours before expiry.
+  const reminders=await env.DB.prepare(`SELECT id,owner_user_id,name,expires_at FROM servers
+    WHERE expires_at>? AND expires_at<=? AND expiry_warning_sent_at IS NULL
+    AND owner_user_id IS NOT NULL AND protected_from_automation=0 AND admin_reactivated=0
+    AND pending_admin_action IS NULL`).bind(now,now+EXPIRY_REMINDER_SECONDS).all<Record<string,unknown>>();
+  for(const s of reminders.results||[]){
+    await env.DB.prepare("UPDATE servers SET expiry_warning_sent_at=unixepoch() WHERE id=? AND expiry_warning_sent_at IS NULL").bind(Number(s.id)).run();
+    await notifyOwnerAndAdmins(env,Number(s.owner_user_id),`⏳ مهلت سرور «${s.name}» کمتر از ۴۸ ساعت دیگر به پایان می‌رسد. برای جلوگیری از توقف سرویس، تمدید کنید.`);
+  }
+
+  // Expiry and quota limit create an admin review request; servers are never auto-deleted.
+  const expired=await env.DB.prepare(`SELECT id,hetzner_server_id,provider_id,owner_user_id,name FROM servers
+    WHERE expires_at IS NOT NULL AND expires_at<=? AND owner_user_id IS NOT NULL
+    AND protected_from_automation=0 AND admin_reactivated=0
+    AND pending_admin_action IS NULL AND status!='deleted'`).bind(now).all<Record<string,unknown>>();
+  for(const s of expired.results||[]){
     try{
       if(s.provider_id)await (await providerClient(env,Number(s.provider_id))).serverAction(Number(s.hetzner_server_id),"poweroff");
-      await env.DB.prepare("UPDATE servers SET status='off',pending_admin_action='renew_or_delete',updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
-      await notifyOwnerAndAdmins(env,Number(s.owner_user_id)||null,`⏰ مهلت سرور ${s.name} به پایان رسیده و سرور خاموش شد. برای ادامه سرویس، تمدید لازم است.`);
+      await env.DB.prepare("UPDATE servers SET status='off',pending_admin_action='expiry_review',expired_powered_off_at=unixepoch(),deletion_requested_at=unixepoch(),updated_at=unixepoch() WHERE id=?")
+        .bind(Number(s.id)).run();
+      await createAdminReview(env,Number(s.id),Number(s.owner_user_id),`⏰ مهلت سرور «${s.name}» به پایان رسیده است. برای تمدید یا حذف نیاز به بررسی ادمین دارد.`);
     }catch(e){console.error("expiry_action_failed",s.id,e);}
   }
 
-  const quota=await env.DB.prepare(`SELECT id,hetzner_server_id,provider_id,owner_user_id,name,traffic_used_bytes,quota_warning_sent_at,pending_admin_action
-    FROM servers WHERE traffic_used_bytes>=? AND status NOT IN ('deleted','off','stopped') AND protected_from_automation=0`).bind(WARNING_BYTES).all<Record<string,unknown>>();
-  for(const s of quota.results||[]){
+  // Previous primary IPs are retained for 30 minutes before deletion.
+  const oldIps=await env.DB.prepare("SELECT id,provider_id,ip_id FROM pending_ip_cleanup WHERE cleanup_at<=? ORDER BY id LIMIT 50").bind(now).all<{id:number;provider_id:number;ip_id:string}>();
+  for(const item of oldIps.results||[]){
     try{
-      if(s.provider_id)await (await providerClient(env,Number(s.provider_id))).serverAction(Number(s.hetzner_server_id),"poweroff");
-      const atLimit=Number(s.traffic_used_bytes)>=LIMIT_BYTES;
-      await env.DB.prepare("UPDATE servers SET status='off',quota_warning_sent_at=COALESCE(quota_warning_sent_at,unixepoch()),pending_admin_action=?,updated_at=unixepoch() WHERE id=?")
-        .bind(atLimit?"renew_or_delete":"quota_warning",Number(s.id)).run();
-      await notifyOwnerAndAdmins(env,Number(s.owner_user_id)||null,atLimit
-        ? `⛔ حجم مجاز سرور ${s.name} به ۲۰ ترابایت رسیده است. سرور خاموش شد؛ درخواست تمدید/حذف برای بررسی ادمین ثبت شد.`
-        : `⚠️ مصرف سرور ${s.name} به ۱۹٫۵ ترابایت رسیده است. برای جلوگیری از عبور از سقف ۲۰ ترابایت، سرور خاموش شد.`);
-    }catch(e){console.error("quota_action_failed",s.id,e);}
+      const client=await providerClient(env,item.provider_id);
+      await client.deletePrimaryIP(Number(item.ip_id));
+      await env.DB.prepare("DELETE FROM pending_ip_cleanup WHERE id=?").bind(item.id).run();
+      await env.DB.prepare("UPDATE servers SET previous_ip_id=NULL,previous_ip_address=NULL,previous_ip_cleanup_at=NULL WHERE provider_id=? AND previous_ip_id=?")
+        .bind(item.provider_id,item.ip_id).run();
+    }catch(e){console.error("old_ip_cleanup_failed",item.id,e);}
   }
 
+  // Retry queued Telegram messages.
   const pending=await env.DB.prepare("SELECT id,user_id,message FROM notification_outbox WHERE status='pending' AND next_attempt_at<=? ORDER BY id LIMIT 50").bind(now).all<{id:number;user_id:number|null;message:string}>();
   for(const n of pending.results||[]){
     try{
