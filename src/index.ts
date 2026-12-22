@@ -713,6 +713,7 @@ app.post("/api/wallet/topups/manual",async c=>{
   const b=await c.req.json<{amountUsdCents?:number;receiptUrl?:string}>().catch(()=>({} as any));
   const amount=Number(b.amountUsdCents),receipt=String(b.receiptUrl||"").trim();
   if(!Number.isSafeInteger(amount)||amount<100||amount>100000000||!receipt||receipt.length>1000)return c.json({ok:false,error:"invalid_topup"},400);
+  try{const u=new URL(receipt);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_receipt_url"},400);}
   const r=await c.env.DB.prepare("INSERT INTO wallet_topups(user_id,amount_usd_cents,method,status,receipt_url) VALUES(?,?,'manual','pending',?)")
     .bind(Number(user.id),amount,receipt).run();
   await notifyOwnerAndAdmins(c.env,Number(user.id),`درخواست شارژ دستی به مبلغ ${(amount/100).toFixed(2)} دلار ثبت شد و پس از بررسی ادمین اعمال می‌شود.`);
