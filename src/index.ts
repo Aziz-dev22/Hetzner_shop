@@ -751,6 +751,43 @@ app.get("/api/payments/zarinpal/callback",async c=>{
   }catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"verification_failed"},502);}
 });
 
+
+app.get("/api/wallet/transactions",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const rows=await c.env.DB.prepare("SELECT id,amount_usd_cents,balance_after_usd_cents,type,reference,description,created_at FROM wallet_transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 100").bind(Number(user.id)).all();
+  return c.json({ok:true,transactions:rows.results});
+});
+app.post("/api/admin/users/:id/block",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{blocked?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0||typeof b.blocked!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  const r=await c.env.DB.prepare("UPDATE users SET is_blocked=?,updated_at=unixepoch() WHERE id=?").bind(b.blocked?1:0,id).run();
+  if(!r.meta.changes)return c.json({ok:false,error:"user_not_found"},404);
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,?,?,?,?)").bind(Number(admin.id),b.blocked?"user_blocked":"user_unblocked","user",String(id),"Admin changed user access").run();
+  return c.json({ok:true});
+});
+app.get("/api/admin/providers/:id/catalog",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
+  try{const client=await getProviderClient(c,id);const [types,locations]=await Promise.all([client.listServerTypes(),client.listLocations()]);return c.json({ok:true,serverTypes:types,locations});}
+  catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"catalog_failed"},502);}
+});
+app.post("/api/admin/providers/:id/settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{isActive?:boolean;salesEnabled?:boolean;priority?:number}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
+  await c.env.DB.prepare("UPDATE providers SET is_active=COALESCE(?,is_active),sales_enabled=COALESCE(?,sales_enabled),priority=COALESCE(?,priority),updated_at=unixepoch() WHERE id=?")
+    .bind(typeof b.isActive==="boolean"?(b.isActive?1:0):null,typeof b.salesEnabled==="boolean"?(b.salesEnabled?1:0):null,Number.isSafeInteger(b.priority)?b.priority:null,id).run();
+  return c.json({ok:true});
+});
+app.post("/api/admin/plans/:id/settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{isActive?:boolean;sortOrder?:number;displayName?:string;marginPercent?:number}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_plan"},400);
+  await c.env.DB.prepare("UPDATE plans SET is_active=COALESCE(?,is_active),sort_order=COALESCE(?,sort_order),display_name=COALESCE(?,display_name),margin_percent=COALESCE(?,margin_percent),updated_at=unixepoch() WHERE id=?")
+    .bind(typeof b.isActive==="boolean"?(b.isActive?1:0):null,Number.isSafeInteger(b.sortOrder)?b.sortOrder:null,b.displayName?String(b.displayName).slice(0,100):null,Number.isFinite(b.marginPercent)?b.marginPercent:null,id).run();
+  return c.json({ok:true});
+});
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
