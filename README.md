@@ -45,7 +45,7 @@ RESEND_API_KEY=your_resend_api_key
 5. Set `PUBLIC_BASE_URL`, `MINI_APP_URL` and a verified `EMAIL_FROM` sender in Wrangler variables to the final HTTPS Worker/custom-domain URL.
 6. Apply migrations: `npm run db:remote`.
 7. Deploy: `npm run deploy`.
-8. Open the Mini App once and register the Telegram webhook through the admin webhook endpoint (or call it from the admin UI once available).
+8. In BotFather, set the bot menu Web App URL to `MINI_APP_URL` (or use a Telegram `startapp` link) so the first administrator can open the Mini App. Sign in with an ID listed in `ADMIN_TELEGRAM_IDS`, open Admin → Telegram webhook, and press “ثبت webhook”. This registers the webhook, bot commands and the persistent Mini App menu button.
 
 ## Important configuration
 
