@@ -595,6 +595,8 @@ app.post("/api/admin/products/:id/settings",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{active?:boolean;priceUsdCents?:number;stock?:number;description?:string;imageUrl?:string}>().catch(()=>({} as any));
   if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_product"},400);
+  const product=await c.env.DB.prepare("SELECT delivery_method FROM products WHERE id=?").bind(id).first<{delivery_method:string}>();if(!product)return c.json({ok:false,error:"product_not_found"},404);
+  if(product.delivery_method==="automatic"&&b.stock!==undefined&&Number(b.stock)<0)return c.json({ok:false,error:"automatic_inventory_cannot_be_unlimited"},400);
   const imageUrl=b.imageUrl===undefined?null:String(b.imageUrl||"").trim();
   if(imageUrl){try{const u=new URL(imageUrl);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_image_url"},400);}}
   await c.env.DB.prepare("UPDATE products SET is_active=COALESCE(?,is_active),price_usd_cents=COALESCE(?,price_usd_cents),stock=COALESCE(?,stock),description=COALESCE(?,description),image_url=COALESCE(?,image_url),updated_at=unixepoch() WHERE id=?")
