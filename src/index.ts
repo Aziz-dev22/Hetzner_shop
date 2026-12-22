@@ -7,15 +7,27 @@ import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
 import { createOxaInvoice, createNowPayment, getLiveUsdtTomanRate, createZarinpalRequest, verifyZarinpal } from "./payments";
 import { processTelegramUpdate } from "./bot";
 
-type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; PUBLIC_BASE_URL?: string; MINI_APP_URL?: string };
+type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string; PUBLIC_BASE_URL?: string; MINI_APP_URL?: string; RESEND_API_KEY?: string; EMAIL_FROM?: string };
 type SessionUser = Record<string, unknown>;
 function nowToken(){ return crypto.randomUUID().replace(/-/g,"").slice(0,8); }
 const app = new Hono<{ Bindings: Bindings; Variables: { user: SessionUser } }>();
 
 async function authenticate(c: any): Promise<SessionUser | Response> {
-  const result = await resolveTelegramUser(c.env.DB, c.req.header("X-Telegram-Init-Data") || "", c.env.BOT_TOKEN, c.env.ADMIN_TELEGRAM_IDS || "");
-  if ("error" in result) return c.json({ ok: false, error: result.error }, 401);
-  return result.user;
+  const initData=c.req.header("X-Telegram-Init-Data")||"";
+  if(initData){
+    const result=await resolveTelegramUser(c.env.DB,initData,c.env.BOT_TOKEN,c.env.ADMIN_TELEGRAM_IDS||"");
+    if("error" in result)return c.json({ok:false,error:result.error},401);
+    return result.user;
+  }
+  const authorization=c.req.header("Authorization")||"";
+  const token=authorization.startsWith("Bearer ")?authorization.slice(7).trim():"";
+  if(!token)return c.json({ok:false,error:"authentication_required"},401);
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+  const tokenHash=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,"0")).join("");
+  const row=await c.env.DB.prepare(`SELECT u.id,u.telegram_id,u.email,u.username,u.first_name,u.last_name,u.role,u.wallet_balance_usd_cents,u.is_blocked
+    FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>unixepoch()`).bind(tokenHash).first() as SessionUser|null;
+  if(!row||row.is_blocked)return c.json({ok:false,error:"invalid_or_expired_session"},401);
+  return row;
 }
 async function requireAdmin(c: any): Promise<SessionUser | Response> {
   const user = await authenticate(c);
@@ -66,6 +78,57 @@ async function getProviderClient(c: any, id: number): Promise<HetznerClient> {
   if (!row) throw new Error("provider_not_found");
   return new HetznerClient(await decryptSecret(row.api_token_ciphertext, c.env.ENCRYPTION_KEY));
 }
+
+
+function sha256Hex(value:string):Promise<string>{
+  return crypto.subtle.digest("SHA-256",new TextEncoder().encode(value)).then(buf=>[...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,"0")).join(""));
+}
+function randomHex(bytes:number):string{
+  const data=crypto.getRandomValues(new Uint8Array(bytes));
+  return [...data].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+app.post("/api/auth/email/request",async c=>{
+  const b=await c.req.json<{email?:string}>().catch(()=>({} as any));
+  const email=String(b.email||"").trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)return c.json({ok:false,error:"invalid_email"},400);
+  if(!c.env.RESEND_API_KEY||!c.env.EMAIL_FROM)return c.json({ok:false,error:"email_service_not_configured"},503);
+  const recent=await c.env.DB.prepare("SELECT COUNT(*) AS count FROM email_login_codes WHERE email=? AND created_at>unixepoch()-600").bind(email).first() as any;
+  if(Number(recent?.count||0)>=3)return c.json({ok:false,error:"too_many_codes"},429);
+  let user=await c.env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first<{id:number}>();
+  if(!user){
+    await c.env.DB.prepare("INSERT OR IGNORE INTO users(telegram_id,email,first_name,updated_at) VALUES(?,?,?,unixepoch())")
+      .bind("email:"+email,email,email.split("@")[0].slice(0,64)).run();
+    user=await c.env.DB.prepare("SELECT id FROM users WHERE email=?").bind(email).first<{id:number}>();
+  }
+  if(!user)return c.json({ok:false,error:"user_create_failed"},500);
+  const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%1000000).padStart(6,"0"),codeHash=await sha256Hex(email+":"+code);
+  await c.env.DB.prepare("INSERT INTO email_login_codes(email,code_hash,expires_at) VALUES(?,?,unixepoch()+600)").bind(email,codeHash).run();
+  const response=await fetch("https://api.resend.com/emails",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+c.env.RESEND_API_KEY},body:JSON.stringify({
+    from:c.env.EMAIL_FROM,to:[email],subject:"کد ورود Baluch Market",html:"<div style='font-family:Arial;direction:rtl'><h2>کد ورود شما</h2><p style='font-size:28px;letter-spacing:8px'><b>"+code+"</b></p><p>این کد تا ۱۰ دقیقه معتبر است. اگر شما درخواست نداده‌اید، این ایمیل را نادیده بگیرید.</p></div>"
+  })});
+  if(!response.ok){console.error("resend_email_failed",await response.text());return c.json({ok:false,error:"email_delivery_failed"},502);}
+  return c.json({ok:true,message:"کد ورود به ایمیل شما ارسال شد."});
+});
+app.post("/api/auth/email/verify",async c=>{
+  const b=await c.req.json<{email?:string;code?:string}>().catch(()=>({} as any));
+  const email=String(b.email||"").trim().toLowerCase(),code=String(b.code||"").trim();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^\d{6}$/.test(code))return c.json({ok:false,error:"invalid_code"},400);
+  const row=await c.env.DB.prepare("SELECT * FROM email_login_codes WHERE email=? AND consumed_at IS NULL AND expires_at>unixepoch() AND attempts<5 ORDER BY id DESC LIMIT 1").bind(email).first<Record<string,unknown>>();
+  if(!row)return c.json({ok:false,error:"code_expired"},400);
+  const expected=String(row.code_hash),actual=await sha256Hex(email+":"+code);
+  if(expected!==actual){await c.env.DB.prepare("UPDATE email_login_codes SET attempts=attempts+1 WHERE id=?").bind(Number(row.id)).run();return c.json({ok:false,error:"invalid_code"},400);}
+  await c.env.DB.prepare("UPDATE email_login_codes SET consumed_at=unixepoch() WHERE id=? AND consumed_at IS NULL").bind(Number(row.id)).run();
+  const user=await c.env.DB.prepare("SELECT id,telegram_id,email,username,first_name,last_name,role,wallet_balance_usd_cents,is_blocked FROM users WHERE email=?").bind(email).first() as SessionUser|null;
+  if(!user||user.is_blocked)return c.json({ok:false,error:"user_blocked"},403);
+  const token=randomHex(32),tokenHash=await sha256Hex(token);
+  await c.env.DB.prepare("INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES(?,?,unixepoch()+2592000)").bind(Number(user.id),tokenHash).run();
+  return c.json({ok:true,token,user});
+});
+app.post("/api/auth/logout",async c=>{
+  const authorization=c.req.header("Authorization")||"",token=authorization.startsWith("Bearer ")?authorization.slice(7).trim():"";
+  if(token){const hash=await sha256Hex(token);await c.env.DB.prepare("UPDATE auth_sessions SET revoked_at=unixepoch() WHERE token_hash=? AND revoked_at IS NULL").bind(hash).run();}
+  return c.json({ok:true});
+});
 
 app.get("/api/health", c => c.json({ok:true,service:"baluch-market-serverless",environment:c.env.APP_ENV||"unknown"}));
 app.post("/api/auth/telegram", async c => {
