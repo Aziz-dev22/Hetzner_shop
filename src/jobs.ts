@@ -164,7 +164,7 @@ export async function runScheduledJobs(env:JobEnv):Promise<void>{
       }
       const expectedOrder=topupId!==null?"topup-"+topupId:"order-"+orderId;
       if(externalOrderId&&externalOrderId!==expectedOrder){console.error("payment_order_mismatch",payment.id,externalOrderId);continue;}
-      if(provider==="nowpayments"&&amount!==undefined&&Number.isFinite(amount)&&Math.abs(amount-Number(payment.amount_usd_cents)/100)>0.03){console.error("payment_amount_mismatch",payment.id,amount);continue;}
+      if(amount!==undefined&&Number.isFinite(amount)&&Math.abs(amount-Number(payment.amount_usd_cents)/100)>0.03){console.error("payment_amount_mismatch",payment.id,amount);continue;}
       const paid=provider==="nowpayments"?status==="finished":["paid","confirmed","complete","completed"].includes(status);
       const expired=payment.expires_at!==null&&Number(payment.expires_at)<=now;
       const failed=["failed","expired","refunded","cancelled","canceled"].includes(status)||expired;
