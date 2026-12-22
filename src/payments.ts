@@ -20,7 +20,7 @@ export async function createOxaInvoice(apiKey:string,amountUsd:number,orderId:st
 export async function checkOxaStatus(apiKey:string,trackId:string):Promise<{status:string;amount?:number;orderId?:string}>{
   const response=await fetch("https://api.oxapay.com/v1/payment/"+encodeURIComponent(trackId),{headers:{...JSON_HEADERS,merchant_api_key:apiKey}});
   const data=await readJson(response);const d=data.data||data;
-  return {status:String(d.status||""),amount:Number(d.amount??d.pay_amount),orderId:d.order_id?String(d.order_id):undefined};
+  return {status:String(d.status||""),amount:d.amount===undefined?undefined:Number(d.amount),orderId:d.order_id?String(d.order_id):undefined};
 }
 export async function createNowPayment(apiKey:string,amountUsd:number,orderId:string,currency:string,description:string):Promise<NowPayment>{
   const payCurrency=currency.trim().toLowerCase();
