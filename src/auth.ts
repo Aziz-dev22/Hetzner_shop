@@ -22,7 +22,7 @@ export async function resolveTelegramUser(db: D1Database, initData: string, toke
     ON CONFLICT(telegram_id) DO UPDATE SET
       username=excluded.username, first_name=excluded.first_name,
       last_name=excluded.last_name,
-      role=CASE WHEN excluded.role='admin' THEN 'admin' ELSE users.role END,
+      role=excluded.role,
       updated_at=unixepoch()
   `).bind(
     telegramId,
