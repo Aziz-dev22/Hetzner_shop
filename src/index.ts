@@ -466,7 +466,7 @@ app.post("/api/products/:id/purchase",async c=>{
   let reservedItems:Array<{id:number;secret_payload:string}>=[];
   if(p.delivery_method==="automatic"){
     const rows=await c.env.DB.prepare("SELECT id,secret_payload FROM inventory_items WHERE product_id=? AND status='available' ORDER BY id LIMIT ?").bind(id,quantity).all<{id:number;secret_payload:string}>();
-    reservedItems=rows.results||[];if(reservedItems.length!==quantity)return c.json({ok:false,error:"inventory_out_of_sync"},409);
+    reservedItems=rows.results||[];if(reservedItems.length!==quantity){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"inventory_out_of_sync"},409);}
   }
   if(total>0){const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?").bind(total,Number(user.id),total).run();if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:total},402);}}
   const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity,coupon_id) VALUES(?,?,?,'paid','wallet',?,?) RETURNING id")
