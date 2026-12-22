@@ -24,7 +24,7 @@ export async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,messag
   const ids:string[]=[];
   if(ownerId!==null){
     const owner=await env.DB.prepare("SELECT telegram_id FROM users WHERE id=?").bind(ownerId).first<{telegram_id:string}>();
-    if(owner?.telegram_id)ids.push(owner.telegram_id);
+    if(owner?.telegram_id&&!owner.telegram_id.startsWith("email:"))ids.push(owner.telegram_id);
   }
   const admins=(env.ADMIN_TELEGRAM_IDS||"").split(",").map(x=>x.trim()).filter(Boolean);
   for(const id of [...new Set([...ids,...admins])]){
