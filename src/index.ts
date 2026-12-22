@@ -695,7 +695,8 @@ app.get("/api/payment-options",async c=>{
   const [oxapay,nowpayments,zarinpal]=await Promise.all([
     getGatewaySecret(c,"gateway_oxapay_api_key"),getGatewaySecret(c,"gateway_nowpayments_api_key"),getGatewaySecret(c,"gateway_zarinpal_merchant_id")
   ]);
-  return c.json({ok:true,methods:{manual:true,oxapay:!!oxapay,nowpayments:!!nowpayments,zarinpal:!!zarinpal}});
+  const currencies=await getGatewayFlag(c,"gateway_nowpayments_currencies");
+  return c.json({ok:true,methods:{manual:true,oxapay:!!oxapay,nowpayments:!!nowpayments,zarinpal:!!zarinpal},nowpaymentsCurrencies:currencies||"usdttrc20"});
 });
 app.get("/api/admin/gateways",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
