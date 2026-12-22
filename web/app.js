@@ -180,9 +180,9 @@ async function loadAccount(){
 async function loadAdmin(){
   const target=document.querySelector("#admin");target.innerHTML="<p>در حال دریافت اطلاعات مدیریت…</p>";
   try{
-    const [d,gateways,topups,actions,orders,providers,ipSettings]=await Promise.all([
+    const [d,gateways,topups,actions,orders,providers,ipSettings,shopInfo]=await Promise.all([
       api("/api/admin/overview"),api("/api/admin/gateways"),api("/api/admin/wallet-topups"),
-      api("/api/admin/server-actions"),api("/api/admin/orders"),api("/api/admin/providers"),api("/api/admin/ip-settings")
+      api("/api/admin/server-actions"),api("/api/admin/orders"),api("/api/admin/providers"),api("/api/admin/ip-settings"),api("/api/shop-info")
     ]);
     target.innerHTML=
       card("آمار کلی",`<p>کاربران: ${d.users.count}</p><p>سرورها: ${d.servers.count}</p><p>سفارش‌ها: ${d.orders.count}</p><p>مجموع فروش: ${money(d.revenue.cents)}</p>`)+
@@ -199,6 +199,7 @@ async function loadAdmin(){
     document.querySelector("#provider-list").innerHTML=providers.providers.map(p=>`<p>#${p.id} · ${esc(p.name)} · فروش: ${p.sales_enabled?"فعال":"غیرفعال"} <button class="action provider-sync" data-id="${p.id}">همگام‌سازی سرورها</button></p>`).join("");
     document.querySelector("#provider-add").onclick=async()=>{try{const r=await api("/api/admin/providers",{method:"POST",body:JSON.stringify({name:document.querySelector("#provider-name").value,token:document.querySelector("#provider-token").value})});alert("حساب افزوده شد: "+r.id);loadAdmin();}catch(e){alert(e.message);}};
     document.querySelector("#plan-add").onclick=async()=>{try{await api("/api/admin/plans",{method:"POST",body:JSON.stringify({providerId:Number(document.querySelector("#plan-provider").value),serverType:document.querySelector("#plan-type").value,location:document.querySelector("#plan-location").value,displayName:document.querySelector("#plan-name").value,marginPercent:Number(document.querySelector("#plan-margin").value),includeIpv6:document.querySelector("#plan-ipv6").checked})});alert("پلن ثبت شد.");}catch(e){alert(e.message);}};
+    document.querySelector("#save-shop-info").onclick=async()=>{try{const customButtons=JSON.parse(document.querySelector("#shop-buttons-edit").value||"[]");await api("/api/admin/shop-info",{method:"POST",body:JSON.stringify({shopName:document.querySelector("#shop-name").value,rules:document.querySelector("#shop-rules-edit").value,customButtons})});alert("اطلاعات فروشگاه ذخیره شد.");}catch(e){alert(e.message||"ساختار JSON دکمه‌ها معتبر نیست.");}};
     document.querySelector("#save-oxa").onclick=()=>saveGateway("oxapay",{apiKey:document.querySelector("#gateway-oxa").value});
     document.querySelector("#save-now").onclick=()=>saveGateway("nowpayments",{apiKey:document.querySelector("#gateway-now").value,payCurrencies:document.querySelector("#gateway-currencies").value});
     document.querySelector("#save-zarin").onclick=()=>saveGateway("zarinpal",{merchantId:document.querySelector("#gateway-zarin").value,sandbox:document.querySelector("#zarin-sandbox").checked});
