@@ -17,6 +17,8 @@ An isolated serverless rewrite of the Hetzner sales bot with a Telegram Mini App
    ```sh
    npx wrangler secret put BOT_TOKEN
    npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+   npx wrangler secret put ENCRYPTION_KEY
+   npx wrangler secret put ADMIN_TELEGRAM_IDS
    ```
    For local development, use a `.dev.vars` file with those names instead.
 5. Start the Worker: `npm run dev`.
