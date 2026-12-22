@@ -7,6 +7,7 @@ import { runScheduledJobs, notifyOwnerAndAdmins } from "./jobs";
 
 type Bindings = AppEnv & { TELEGRAM_WEBHOOK_SECRET: string; APP_ENV: string; TELEGRAM_WEBHOOK_PATH: string };
 type SessionUser = Record<string, unknown>;
+function nowToken(){ return crypto.randomUUID().replace(/-/g,"").slice(0,8); }
 const app = new Hono<{ Bindings: Bindings; Variables: { user: SessionUser } }>();
 
 async function authenticate(c: any): Promise<SessionUser | Response> {
@@ -295,6 +296,80 @@ app.post("/api/admin/server-actions/:id/resolve",async c=>{
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,?,?,?,?)")
     .bind(Number(admin.id),`server_action_${b.decision}`,"server",String(s.id),`action_id=${actionId}`).run();
   return c.json({ok:true});
+});
+
+
+app.post("/api/servers/:id/change-ip",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_server"},400);
+  const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
+  if(!s)return c.json({ok:false,error:"server_not_found"},404);
+  if(user.role!=="admin"&&Number(s.owner_user_id)!==Number(user.id))return c.json({ok:false,error:"forbidden"},403);
+  if(!s.provider_id||s.provider_type!=="hetzner")return c.json({ok:false,error:"hetzner_only"},400);
+  const freeChanges=2;
+  const changePrice=50;
+  const paid=Number(s.ip_change_count||0)>=freeChanges;
+  if(paid){
+    const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+      .bind(changePrice,Number(user.id),changePrice).run();
+    if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:changePrice},402);
+  }
+  const client=await getProviderClient(c,Number(s.provider_id));
+  let newIpId:number|undefined;
+  let oldIpId:number|undefined;
+  try{
+    const live=await client.getServer(Number(s.hetzner_server_id));
+    if(live.status!=="off")throw new Error("برای تغییر IP ابتدا سرور را از داخل هتزنر خاموش کنید؛ ربات آن را خودکار خاموش نمی‌کند.");
+    const publicNet=(live as any).public_net||{};
+    const old=publicNet.ipv4||{};
+    oldIpId=Number(old.id);
+    const location=(live as any).location?.name||(live as any).datacenter?.location?.name;
+    if(!oldIpId||!location)throw new Error("اطلاعات Primary IPv4 یا موقعیت سرور از Hetzner دریافت نشد.");
+    const created=await client.createPrimaryIP({name:"replace-"+String(s.hetzner_server_id)+"-"+nowToken(),type:"ipv4",location});
+    newIpId=created.id;
+    await client.unassignPrimaryIP(oldIpId);
+    try{await client.assignPrimaryIP(newIpId,Number(s.hetzner_server_id));}
+    catch(assignError){
+      try{await client.assignPrimaryIP(oldIpId,Number(s.hetzner_server_id));}catch(restoreError){throw new Error("اتصال IP جدید و بازیابی IP قبلی ناموفق بود. وضعیت IPها را در پنل Hetzner بررسی کنید.");}
+      try{await client.deletePrimaryIP(newIpId);}catch{}
+      throw assignError;
+    }
+    const cleanupAt=Math.floor(Date.now()/1000)+1800;
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE servers SET ipv4=?,ip_change_count=ip_change_count+1,previous_ip_id=?,previous_ip_address=?,previous_ip_cleanup_at=?,updated_at=unixepoch() WHERE id=?")
+        .bind(created.ip,String(oldIpId),String(old.ip||""),cleanupAt,id),
+      c.env.DB.prepare("INSERT OR REPLACE INTO pending_ip_cleanup(provider_id,ip_id,ip_address,cleanup_at) VALUES(?,?,?,?)")
+        .bind(Number(s.provider_id),String(oldIpId),String(old.ip||""),cleanupAt)
+    ]);
+    if(paid)await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'ip_change',? FROM users WHERE id=?")
+      .bind(-changePrice,"تغییر IP سرور "+String(s.name),Number(user.id)).run();
+    return c.json({ok:true,ipv4:created.ip,chargedUsdCents:paid?changePrice:0,previousIpHeldForSeconds:1800});
+  }catch(e){
+    if(newIpId){try{await client.deletePrimaryIP(newIpId);}catch{}}
+    if(paid){
+      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(changePrice,Number(user.id)).run();
+      await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'ip_change_refund','Refund after IP change failure' FROM users WHERE id=?").bind(changePrice,Number(user.id)).run();
+    }
+    return c.json({ok:false,error:e instanceof Error?e.message:"ip_change_failed",refunded:paid},502);
+  }
+});
+
+app.get("/api/admin/ips",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const providers=await c.env.DB.prepare("SELECT id,name FROM providers WHERE provider_type='hetzner' ORDER BY id").all<{id:number;name:string}>();
+  const all=[];
+  for(const provider of providers.results||[]){
+    try{
+      const ips=await (await getProviderClient(c,provider.id)).listPrimaryIPs() as Array<Record<string,unknown>>;
+      for(const ip of ips){
+        const address=String(ip.ip||"");
+        const serverId=ip.assignee_id?String(ip.assignee_id):null;
+        const local=serverId?await c.env.DB.prepare("SELECT id,name,owner_user_id FROM servers WHERE provider_id=? AND hetzner_server_id=?").bind(provider.id,serverId).first<Record<string,unknown>>():null;
+        all.push({providerId:provider.id,providerName:provider.name,ipId:ip.id,address,type:ip.type,location:ip.location,assigneeId:serverId,server:local?.name||null,serverDbId:local?.id||null,ownerUserId:local?.owner_user_id||null,status:serverId?"assigned":"unassigned"});
+      }
+    }catch(e){console.error("ip_list_failed",provider.id,e);}
+  }
+  return c.json({ok:true,ips:all});
 });
 
 app.post("/api/telegram/webhook",async c=>{
