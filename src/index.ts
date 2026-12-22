@@ -425,6 +425,21 @@ app.post("/api/servers/:id/change-ip",async c=>{
   }
 });
 
+app.post("/api/admin/ip-settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{freeChanges?:number;priceUsdCents?:number}>().catch(()=>({} as any));
+  const free=Number(b.freeChanges),price=Number(b.priceUsdCents);
+  if(!Number.isSafeInteger(free)||free<0||free>100||!Number.isSafeInteger(price)||price<0||price>100000)return c.json({ok:false,error:"invalid_ip_settings"},400);
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES('ip_free_changes',?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()").bind(String(free)),
+    c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES('ip_change_price_usd_cents',?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()").bind(String(price))
+  ]);
+  return c.json({ok:true});
+});
+app.get("/api/admin/ip-settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  return c.json({ok:true,freeChanges:Number(await getGatewayFlag(c,"ip_free_changes")||2),priceUsdCents:Number(await getGatewayFlag(c,"ip_change_price_usd_cents")||50)});
+});
 app.get("/api/admin/ips",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const providers=await c.env.DB.prepare("SELECT id,name FROM providers WHERE provider_type='hetzner' ORDER BY id").all<{id:number;name:string}>();
