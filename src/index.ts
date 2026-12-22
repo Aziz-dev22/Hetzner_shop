@@ -97,7 +97,7 @@ app.post("/api/admin/users/:id/wallet",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{amountUsdCents?:number;description?:string}>().catch(()=>({} as any));const amount=Number(b.amountUsdCents);
   if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(amount)||amount===0||Math.abs(amount)>100000000)return c.json({ok:false,error:"invalid_amount"},400);
-  const update=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents+?>=0").bind(amount,id,amount).run();
+  const update=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,id).run();
   if(!update.meta.changes)return c.json({ok:false,error:"user_not_found_or_negative_balance"},409);
   await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,?,? FROM users WHERE id=?").bind(amount,amount>=0?"admin_credit":"admin_debit",String(b.description||"تغییر موجودی توسط ادمین").slice(0,300),id).run();
   return c.json({ok:true});
