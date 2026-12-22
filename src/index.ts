@@ -178,7 +178,15 @@ app.post("/api/servers/:id/action",async c=>{
   if(!s.provider_id)return c.json({ok:false,error:"provider_not_linked"},409);
   try{
     const client=await getProviderClient(c,Number(s.provider_id));const hid=Number(s.hetzner_server_id);let result:unknown={accepted:true};
-    if(body.action==="poweron")await client.serverAction(hid,"poweron");
+    if(body.action==="poweron"){
+      await client.serverAction(hid,"poweron");
+      if(u.role==="admin"&&(s.pending_admin_action||Number(s.expires_at||0)<=Math.floor(Date.now()/1000))){
+        await c.env.DB.batch([
+          c.env.DB.prepare("UPDATE servers SET admin_reactivated=1,pending_admin_action=NULL,status='running',updated_at=unixepoch() WHERE id=?").bind(id),
+          c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Dismissed after administrator reactivation',completed_at=unixepoch() WHERE server_id=? AND status='pending'").bind(id)
+        ]);
+      }
+    }
     else if(body.action==="poweroff")await client.serverAction(hid,"poweroff");
     else if(body.action==="reboot")await client.serverAction(hid,"reboot");
     else if(body.action==="reset_password")result={root_password:await client.changePassword(hid)};
@@ -410,7 +418,7 @@ app.post("/api/servers/:id/renew",async c=>{
     return c.json({ok:false,error:"renewal_order_failed",refunded:true},500);
   }
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,traffic_warning_sent=0,traffic_used_bytes=0,traffic_in_bytes=0,traffic_out_bytes=0,quota_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
+    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,admin_reactivated=0,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,traffic_warning_sent=0,traffic_used_bytes=0,traffic_in_bytes=0,traffic_out_bytes=0,quota_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
     c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Automatically dismissed after successful server renewal',completed_at=unixepoch() WHERE server_id=? AND status='pending'").bind(id),
     c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at,order_id) VALUES(?,?,?,?,?,'completed',unixepoch(),?)").bind(id,Number(user.id),days,amount,"wallet",order.id),
     ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,"تمدید سرور "+String(s.name)+" به مدت "+days+" روز",Number(user.id))]:[])
