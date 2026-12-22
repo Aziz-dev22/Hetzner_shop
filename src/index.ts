@@ -109,7 +109,7 @@ app.post("/api/admin/providers/:id/sync",async c=>{
   try{const client=await getProviderClient(c,pid);const servers=await client.listServers();for(const s of servers){
     await c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,name,server_type,location,ipv4,ipv6,status,imported,protected_from_automation,last_synced_at,updated_at)
     VALUES(?,?,'hetzner',?,?,?,?,?,?,1,0,unixepoch(),unixepoch())
-    ON CONFLICT(hetzner_server_id) DO UPDATE SET provider_id=excluded.provider_id,provider_type='hetzner',name=excluded.name,server_type=excluded.server_type,location=excluded.location,ipv4=excluded.ipv4,ipv6=excluded.ipv6,status=excluded.status,last_synced_at=unixepoch(),updated_at=unixepoch()`)
+    ON CONFLICT(provider_id,hetzner_server_id) DO UPDATE SET provider_id=excluded.provider_id,provider_type='hetzner',name=excluded.name,server_type=excluded.server_type,location=excluded.location,ipv4=excluded.ipv4,ipv6=excluded.ipv6,status=excluded.status,last_synced_at=unixepoch(),updated_at=unixepoch()`)
     .bind(String(s.id),pid,s.name,s.server_type?.name||null,s.datacenter?.location?.name||null,s.public_net?.ipv4?.ip||null,s.public_net?.ipv6?.ip||null,s.status).run();
   }return c.json({ok:true,synced:servers.length});}catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"sync_failed"},502);}
 });
