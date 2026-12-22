@@ -256,4 +256,6 @@ app.post("/api/telegram/webhook",async c=>{
 });
 app.notFound(c=>c.json({ok:false,error:"not_found"},404));
 app.onError((error,c)=>{console.error("request_failed",error);return c.json({ok:false,error:"internal_error"},500);});
-export default {\n  fetch: app.fetch,\n  scheduled: (_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) => runScheduledJobs(env),\n};
+export default {
+  fetch: app.fetch,
+  scheduled: (_controller: ScheduledController, env: Bindings, _ctx: ExecutionContext) => runScheduledJobs(env),\n};
