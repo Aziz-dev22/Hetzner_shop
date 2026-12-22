@@ -2,11 +2,13 @@ const tg = window.Telegram?.WebApp;
 const statusEl = document.querySelector("#status");
 const walletEl = document.querySelector("#wallet");
 let currentUser = null;
+let sessionToken = "";
+try{sessionToken=sessionStorage.getItem("baluch_session")||"";}catch{}
 const initData = tg?.initData || "";
 const money = cents => new Intl.NumberFormat("fa-IR",{style:"currency",currency:"USD",maximumFractionDigits:2}).format((Number(cents)||0)/100);
 const esc = value => String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(path, options={}) {
-  const response = await fetch(path,{...options,headers:{"content-type":"application/json","X-Telegram-Init-Data":initData,...(options.headers||{})}});
+  const response = await fetch(path,{...options,headers:{"content-type":"application/json","X-Telegram-Init-Data":initData,...(sessionToken?{"Authorization":"Bearer "+sessionToken}:{}),...(options.headers||{})}});
   const data = await response.json().catch(()=>({}));
   if(!response.ok) throw new Error(data.error||"خطا در ارتباط با سرور");
   return data;
@@ -219,15 +221,43 @@ async function searchUsers(page){
     target.querySelectorAll(".user-block").forEach(btn=>btn.onclick=async()=>{try{await api("/api/admin/users/"+btn.dataset.id+"/block",{method:"POST",body:JSON.stringify({blocked:btn.dataset.blocked==="1"})});searchUsers(page);}catch(e){alert(e.message);}});
   }catch(e){target.textContent=e.message;}
 }
+async function setAuthenticatedUser(user){
+  currentUser=user;statusEl.textContent="متصل";statusEl.style.color="#55d5b0";
+  walletEl.textContent=money(currentUser.wallet_balance_usd_cents);
+  document.querySelector("#email-login").classList.add("hidden");
+  document.querySelectorAll(".tabs,.view").forEach(el=>el.classList.remove("hidden"));
+  if(currentUser.role==="admin")document.querySelector(".admin-only").classList.remove("hidden");
+  document.querySelector(".welcome h1").textContent="سلام "+(currentUser.first_name||"")+"، خوش آمدید 👋";
+}
+function showEmailLogin(){
+  statusEl.textContent="ورود با ایمیل";
+  document.querySelectorAll(".tabs,.view").forEach(el=>el.classList.add("hidden"));
+  document.querySelector("#email-login").classList.remove("hidden");
+}
+document.querySelector("#email-request").addEventListener("click",async()=>{
+  const status=document.querySelector("#email-login-status");status.textContent="در حال ارسال کد…";
+  try{const r=await api("/api/auth/email/request",{method:"POST",body:JSON.stringify({email:document.querySelector("#login-email").value.trim()})});status.textContent=r.message;}
+  catch(e){status.textContent=e.message;}
+});
+document.querySelector("#email-verify").addEventListener("click",async()=>{
+  const status=document.querySelector("#email-login-status");status.textContent="در حال بررسی کد…";
+  try{
+    const r=await api("/api/auth/email/verify",{method:"POST",body:JSON.stringify({email:document.querySelector("#login-email").value.trim(),code:document.querySelector("#login-code").value.trim()})});
+    sessionToken=r.token;try{sessionStorage.setItem("baluch_session",sessionToken);}catch{}
+    await setAuthenticatedUser(r.user);show("home");
+  }catch(e){status.textContent=e.message;}
+});
 async function start(){
   if(tg){tg.ready();tg.expand();}
-  if(!initData){statusEl.textContent="فقط داخل تلگرام";return;}
-  try{
-    const data=await api("/api/auth/telegram",{method:"POST",body:JSON.stringify({initData})});
-    currentUser=data.user;statusEl.textContent="متصل";statusEl.style.color="#55d5b0";
-    walletEl.textContent=money(currentUser.wallet_balance_usd_cents);
-    if(currentUser.role==="admin")document.querySelector(".admin-only").classList.remove("hidden");
-    document.querySelector(".welcome h1").textContent=`سلام ${currentUser.first_name||""}، خوش آمدید 👋`;
-  }catch(e){statusEl.textContent="خطای ورود";statusEl.style.color="#ff9b9b";console.error(e);}
+  if(initData){
+    try{const data=await api("/api/auth/telegram",{method:"POST",body:JSON.stringify({initData})});await setAuthenticatedUser(data.user);}
+    catch(e){statusEl.textContent="خطای ورود";statusEl.style.color="#ff9b9b";console.error(e);}
+    return;
+  }
+  if(sessionToken){
+    try{const data=await api("/api/me");await setAuthenticatedUser(data.user);return;}
+    catch{sessionToken="";try{sessionStorage.removeItem("baluch_session");}catch{}}
+  }
+  showEmailLogin();
 }
-start();
+;
