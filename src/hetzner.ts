@@ -128,7 +128,15 @@ export class HetznerClient {
   }
 
   async listPrimaryIPs(): Promise<unknown[]> {
-    const result = await this.request<{ primary_ips: unknown[] }>("/primary_ips?per_page=50");
-    return result.primary_ips || [];
+    const all: unknown[] = [];
+    let page = 1;
+    while (true) {
+      const result = await this.request<{ primary_ips: unknown[]; meta?: { pagination?: { next_page?: number | null } } }>(`/primary_ips?per_page=50&page=${page}`);
+      all.push(...(result.primary_ips || []));
+      const next = result.meta?.pagination?.next_page;
+      if (!next) break;
+      page = next;
+    }
+    return all;
   }
 }
