@@ -864,12 +864,14 @@ app.post("/api/products/:id/checkout",async c=>{
       const reserved=await c.env.DB.prepare("UPDATE inventory_items SET status='reserved',order_id=? WHERE id=? AND status='available'").bind(order.id,itemId).run();
       if(!reserved.meta.changes){
         await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=?").bind(order.id).run();
+        await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available') WHERE id=?").bind(id,id).run();
         await c.env.DB.prepare("UPDATE orders SET status='failed' WHERE id=?").bind(order.id).run();
         await releaseCoupon(c,coupon.couponId);
         if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();
         return c.json({ok:false,error:"inventory_reservation_conflict",refunded:true},409);
       }
     }
+    await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),updated_at=unixepoch() WHERE id=?").bind(id,id).run();
   }else{
     const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=unixepoch() WHERE id=? AND stock>=?").bind(quantity,id,quantity).run();
     if(!stock.meta.changes){
