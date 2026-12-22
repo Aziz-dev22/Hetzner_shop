@@ -99,8 +99,9 @@ async function loadServers(){
 async function loadWallet(){
   const target=document.querySelector("#wallet-transactions");target.innerHTML="<p>در حال دریافت تراکنش‌ها…</p>";
   try{
-    const [tx,opts]=await Promise.all([api("/api/wallet/transactions"),api("/api/payment-options")]);
-    target.innerHTML=tx.transactions.length?tx.transactions.map(t=>card(esc(t.description||t.type),`<p>${new Date(t.created_at*1000).toLocaleString("fa-IR")}</p><strong>${money(t.amount_usd_cents)}</strong><p>موجودی پس از تراکنش: ${money(t.balance_after_usd_cents)}</p>`)).join(""):"<p>تراکنشی ثبت نشده است.</p>";
+    const [tx,opts,me,topups]=await Promise.all([api("/api/wallet/transactions"),api("/api/payment-options"),api("/api/me"),api("/api/wallet/topups")]);
+    currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);
+    target.innerHTML=card("درخواست‌های شارژ",topups.topups.map(t=>`<p>#${t.id} · ${esc(t.method)} · ${money(t.amount_usd_cents)} · ${esc(t.status)}</p>`).join("")||"درخواست شارژی ثبت نشده است.")+(tx.transactions.length?tx.transactions.map(t=>card(esc(t.description||t.type),`<p>${new Date(t.created_at*1000).toLocaleString("fa-IR")}</p><strong>${money(t.amount_usd_cents)}</strong><p>موجودی پس از تراکنش: ${money(t.balance_after_usd_cents)}</p>`)).join(""):"<p>تراکنشی ثبت نشده است.</p>");
     const select=document.querySelector("#topup-provider");
     for(const option of select.options){if(option.value==="manual")continue;option.disabled=!opts.methods[option.value];}
     document.querySelector("#topup-currency").value=opts.nowpaymentsCurrencies||"usdttrc20";
