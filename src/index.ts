@@ -142,7 +142,7 @@ app.post("/api/account/language",async c=>{
   const b=await c.req.json<{languageCode?:string}>().catch(()=>({} as any));
   const language=b.languageCode==="en"?"en":b.languageCode==="fa"?"fa":null;
   if(!language)return c.json({ok:false,error:"invalid_language"},400);
-  await c.env.DB.prepare("UPDATE users SET language_code=?,updated_at=unixepoch() WHERE id=?").bind(language,Number(user.id)).run();
+  await c.env.DB.prepare("UPDATE users SET language_code=?,language_locked=1,updated_at=unixepoch() WHERE id=?").bind(language,Number(user.id)).run();
   return c.json({ok:true,languageCode:language});
 });
 app.get("/api/me",async c=>{const u=await authenticate(c);if(u instanceof Response)return u;return c.json({ok:true,user:u});});
