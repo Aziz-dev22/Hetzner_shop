@@ -165,8 +165,10 @@ app.get("/api/servers",async c=>{
 });
 app.post("/api/servers/:id/action",async c=>{
   const u=await authenticate(c);if(u instanceof Response)return u;
-  const id=Number(c.req.param("id"));const body=await c.req.json<{action?:string}>().catch(()=>({} as any));
-  const actions=["poweron","poweroff","reboot","reset_password","delete"];
+  const id=Number(c.req.param("id"));const body=await c.req.json<{action?:string;image?:string}>().catch(()=>({} as any));
+  const actions=["poweron","poweroff","reboot","reset_password","rebuild","delete"];
+  const rebuildImage=String(body.image||"ubuntu-24.04").trim();
+  if(body.action==="rebuild"&&!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(rebuildImage))return c.json({ok:false,error:"unsupported_image"},400);
   if(!Number.isSafeInteger(id)||id<=0||!actions.includes(body.action||""))return c.json({ok:false,error:"invalid_request"},400);
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
@@ -180,6 +182,7 @@ app.post("/api/servers/:id/action",async c=>{
     else if(body.action==="poweroff")await client.serverAction(hid,"poweroff");
     else if(body.action==="reboot")await client.serverAction(hid,"reboot");
     else if(body.action==="reset_password")result={root_password:await client.changePassword(hid)};
+    else if(body.action==="rebuild"){await client.rebuild(hid,rebuildImage);result={image:rebuildImage};}
     else if(body.action==="delete"){if(u.role!=="admin"){await c.env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details) VALUES(?,?,'delete','pending','Customer requested deletion')").bind(id,Number(u.id)).run();await c.env.DB.prepare("UPDATE servers SET pending_admin_action='delete_request',updated_at=unixepoch() WHERE id=?").bind(id).run();await notifyOwnerAndAdmins(c.env,Number(u.id),"Deletion request sent to admin.");return c.json({ok:true,pendingAdminApproval:true});}await client.deleteServer(hid);await c.env.DB.prepare("UPDATE servers SET status='deleted',updated_at=unixepoch() WHERE id=?").bind(id).run();}
     await c.env.DB.prepare("INSERT INTO server_actions(server_id,requested_by_user_id,action,status,details,completed_at) VALUES(?,?,?,'completed','API request accepted',unixepoch())").bind(id,Number(u.id),body.action).run();
     return c.json({ok:true,result});
@@ -229,6 +232,31 @@ app.post("/api/admin/providers",async c=>{
   const r=await c.env.DB.prepare("INSERT INTO providers(name,provider_type,api_token_ciphertext,priority) VALUES(?,'hetzner',?,?)").bind(name,encrypted,Number.isSafeInteger(b.priority)?b.priority:100).run();
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'provider_created','provider',?,'Hetzner account added')").bind(Number(u.id),String(r.meta.last_row_id)).run();
   return c.json({ok:true,id:r.meta.last_row_id},201);
+});
+app.post("/api/admin/providers/:id/settings",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id")),b=await c.req.json<{isActive?:boolean;salesEnabled?:boolean;priority?:number;name?:string}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
+  const current=await c.env.DB.prepare("SELECT id FROM providers WHERE id=?").bind(id).first();
+  if(!current)return c.json({ok:false,error:"provider_not_found"},404);
+  if(b.isActive===undefined&&b.salesEnabled===undefined&&b.priority===undefined&&b.name===undefined)return c.json({ok:false,error:"no_changes"},400);
+  if(b.name!==undefined&&(!String(b.name).trim()||String(b.name).trim().length>80))return c.json({ok:false,error:"invalid_name"},400);
+  if(b.priority!==undefined&&!Number.isSafeInteger(b.priority))return c.json({ok:false,error:"invalid_priority"},400);
+  await c.env.DB.prepare(`UPDATE providers SET name=COALESCE(?,name),is_active=COALESCE(?,is_active),sales_enabled=COALESCE(?,sales_enabled),priority=COALESCE(?,priority),updated_at=unixepoch() WHERE id=?`)
+    .bind(b.name===undefined?null:String(b.name).trim(),b.isActive===undefined?null:(b.isActive?1:0),b.salesEnabled===undefined?null:(b.salesEnabled?1:0),b.priority===undefined?null:b.priority,id).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'provider_settings_updated','provider',?,?)")
+    .bind(Number(admin.id),String(id),JSON.stringify(b).slice(0,1000)).run();
+  return c.json({ok:true});
+});
+app.delete("/api/admin/providers/:id",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_provider"},400);
+  const linked=await c.env.DB.prepare("SELECT COUNT(*) AS count FROM servers WHERE provider_id=? AND status!='deleted'").bind(id).first<{count:number}>();
+  if(Number(linked?.count||0)>0)return c.json({ok:false,error:"provider_has_active_servers"},409);
+  const removed=await c.env.DB.prepare("DELETE FROM providers WHERE id=?").bind(id).run();
+  if(!removed.meta.changes)return c.json({ok:false,error:"provider_not_found"},404);
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'provider_deleted','provider',?,'Provider removed; no active servers were linked')").bind(Number(admin.id),String(id)).run();
+  return c.json({ok:true});
 });
 app.post("/api/admin/providers/:id/sync",async c=>{
   const u=await requireAdmin(c);if(u instanceof Response)return u;const pid=Number(c.req.param("id"));if(!Number.isSafeInteger(pid)||pid<=0)return c.json({ok:false,error:"invalid_provider"},400);
