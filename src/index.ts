@@ -774,7 +774,7 @@ app.post("/api/admin/broadcast",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{message?:string}>().catch(()=>({} as any));const message=String(b.message||"").trim();
   if(!message||message.length>3500)return c.json({ok:false,error:"message_required"},400);
-  const result=await c.env.DB.prepare("INSERT INTO notification_outbox(user_id,message,status) SELECT id,?,'pending' FROM users WHERE is_blocked=0").bind(message).run();
+  const result=await c.env.DB.prepare("INSERT INTO notification_outbox(user_id,message,status) SELECT id,?,'pending' FROM users WHERE is_blocked=0 AND telegram_id NOT LIKE 'email:%'").bind(message).run();
   return c.json({ok:true,queued:result.meta.changes});
 });
 
