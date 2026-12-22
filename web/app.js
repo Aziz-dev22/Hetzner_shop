@@ -28,11 +28,21 @@ async function loadPlans(){
   const target=document.querySelector("#plans");target.innerHTML="<p>در حال دریافت قیمت‌های لحظه‌ای…</p>";
   try{
     const data=await api("/api/plans");
-    target.innerHTML=data.plans.length?data.plans.map(p=>card(esc(p.name),`<p>نوع: ${esc(p.serverType)} · موقعیت: ${esc(p.location)}</p><strong>${money(p.monthlyPriceUsdCents)} / ماه</strong><p><label>مدت <select class="term" data-plan="${p.id}"><option value="30">۳۰ روز</option><option value="7">۷ روز</option><option value="3">۳ روز</option><option value="1">۱ روز</option></select></label></p><p><label>سیستم‌عامل <select class="image" data-plan="${p.id}"><option value="ubuntu-24.04">Ubuntu 24.04</option><option value="ubuntu-22.04">Ubuntu 22.04</option><option value="debian-13">Debian 13</option><option value="debian-12">Debian 12</option></select></label></p>${p.includeIpv6?'<label><input type="checkbox" class="ipv6" data-plan="'+p.id+'"> فعال‌سازی IPv6</label>':''}`,`<button class="action buy-server" data-plan="${p.id}">خرید با کیف پول</button>`)).join(""):"<p>فعلاً پلن فعالی برای فروش وجود ندارد.</p>";
+    target.innerHTML=data.plans.length?data.plans.map(p=>card(esc(p.name),`<p>نوع: ${esc(p.serverType)} · موقعیت: ${esc(p.location)}</p><strong>${money(p.monthlyPriceUsdCents)} / ماه</strong><label>مدت <select class="term" data-plan="${p.id}"><option value="30">۳۰ روز</option><option value="7">۷ روز</option><option value="3">۳ روز</option><option value="1">۱ روز</option></select></label><label>سیستم‌عامل <select class="image" data-plan="${p.id}"><option value="ubuntu-24.04">Ubuntu 24.04</option><option value="ubuntu-22.04">Ubuntu 22.04</option><option value="debian-13">Debian 13</option><option value="debian-12">Debian 12</option></select></label><label>روش پرداخت <select class="server-method" data-plan="${p.id}"><option value="wallet">کیف پول</option><option value="oxapay">OxaPay</option><option value="nowpayments">NOWPayments</option><option value="zarinpal">زرین‌پال</option></select></label><label>استفاده از کیف پول (دلار)<input class="server-wallet" data-plan="${p.id}" type="number" min="0" step="0.01" value="0"></label><label>کد تخفیف<input class="server-coupon" data-plan="${p.id}" placeholder="اختیاری"></label>${p.includeIpv6?'<label><input type="checkbox" class="ipv6" data-plan="'+p.id+'"> فعال‌سازی IPv6</label>':''}`,`<button class="action buy-server" data-plan="${p.id}">خرید سرور</button>`)).join(""):"<p>فعلاً پلن فعالی برای فروش وجود ندارد.</p>";
     target.querySelectorAll(".buy-server").forEach(btn=>btn.addEventListener("click",async()=>{
-      const id=btn.dataset.plan;const days=Number(target.querySelector(`.term[data-plan="${id}"]`).value);const image=target.querySelector(`.image[data-plan="${id}"]`).value;const ipv6=!!target.querySelector(`.ipv6[data-plan="${id}"]`)?.checked;
-      if(!confirm("خرید سرور و کسر هزینه از کیف پول انجام شود؟"))return;
-      btn.disabled=true;try{const result=await api("/api/servers/purchase",{method:"POST",body:JSON.stringify({planId:Number(id),days,image,includeIpv6:ipv6})});alert("سرور ساخته شد: "+(result.server.ipv4||result.server.name));const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);show("servers");}catch(e){alert(e.message);}finally{btn.disabled=false;}
+      const id=btn.dataset.plan,days=Number(target.querySelector('.term[data-plan="'+id+'"]').value),image=target.querySelector('.image[data-plan="'+id+'"]').value,provider=target.querySelector('.server-method[data-plan="'+id+'"]').value;
+      const includeIpv6=!!target.querySelector('.ipv6[data-plan="'+id+'"]')?.checked,walletUseUsdCents=Math.round(Number(target.querySelector('.server-wallet[data-plan="'+id+'"]').value||0)*100),couponCode=target.querySelector('.server-coupon[data-plan="'+id+'"]').value.trim();
+      if(!confirm("سفارش سرور ثبت شود؟"))return;
+      btn.disabled=true;
+      try{
+        let result;
+        if(provider==="wallet")result=await api("/api/servers/purchase",{method:"POST",body:JSON.stringify({planId:Number(id),days,image,includeIpv6,couponCode})});
+        else result=await api("/api/servers/checkout",{method:"POST",body:JSON.stringify({planId:Number(id),days,image,includeIpv6,couponCode,provider,walletUseUsdCents,payCurrency:document.querySelector("#topup-currency")?.value||"usdttrc20"})});
+        if(result.checkoutUrl){alert("فاکتور پرداخت آماده شد. پس از پرداخت، سرور به صورت خودکار ساخته می‌شود.");tg?.openLink?tg.openLink(result.checkoutUrl):window.open(result.checkoutUrl,"_blank");}
+        else if(result.details?.payAddress)alert("مبلغ: "+result.details.payAmount+" "+result.details.payCurrency+"\\nآدرس: "+result.details.payAddress);
+        else alert("سرور ساخته شد: "+(result.server?.ipv4||result.server?.name||result.serverId));
+        const me=await api("/api/me");currentUser=me.user;walletEl.textContent=money(currentUser.wallet_balance_usd_cents);show("servers");
+      }catch(e){alert(e.message);}finally{btn.disabled=false;}
     }));
   }catch(e){target.textContent=e.message;}
 }
