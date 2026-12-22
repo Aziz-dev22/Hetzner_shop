@@ -828,6 +828,21 @@ app.post("/api/admin/orders/:id/refund",async c=>{
 });
 
 
+app.get("/api/shop-info",async c=>{
+  const [rules,buttons,name]=await Promise.all([getGatewayFlag(c,"shop_rules"),getGatewayFlag(c,"shop_custom_buttons"),getGatewayFlag(c,"shop_name")]);
+  let customButtons=[];try{customButtons=JSON.parse(buttons||"[]");if(!Array.isArray(customButtons))customButtons=[];}catch{}
+  return c.json({ok:true,shopName:name||"Baluch Market",rules:rules||"",customButtons});
+});
+app.post("/api/admin/shop-info",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{shopName?:string;rules?:string;customButtons?:Array<{label:string;url:string}>}>().catch(()=>({} as any));
+  const buttons=Array.isArray(b.customButtons)?b.customButtons.slice(0,12):[];
+  for(const item of buttons){if(!item||typeof item.label!=="string"||!item.label.trim()||item.label.length>50||typeof item.url!=="string")return c.json({ok:false,error:"invalid_custom_button"},400);try{const u=new URL(item.url);if(!["http:","https:"].includes(u.protocol))throw new Error();}catch{return c.json({ok:false,error:"invalid_custom_button_url"},400);}}
+  const settings=[["shop_name",String(b.shopName||"Baluch Market").trim().slice(0,80)],["shop_rules",String(b.rules||"").slice(0,5000)],["shop_custom_buttons",JSON.stringify(buttons)]];
+  await c.env.DB.batch(settings.map(([key,value])=>c.env.DB.prepare("INSERT INTO admin_settings(key,value,updated_at) VALUES(?,?,unixepoch()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=unixepoch()").bind(key,value)));
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'shop_info_updated','shop','main','Rules and custom menu buttons updated')").bind(Number(admin.id)).run();
+  return c.json({ok:true});
+});
 app.get("/api/payment-options",async c=>{
   const [oxapay,nowpayments,zarinpal]=await Promise.all([
     getGatewaySecret(c,"gateway_oxapay_api_key"),getGatewaySecret(c,"gateway_nowpayments_api_key"),getGatewaySecret(c,"gateway_zarinpal_merchant_id")
