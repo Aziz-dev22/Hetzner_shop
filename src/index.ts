@@ -900,6 +900,97 @@ app.post("/api/admin/telegram/webhook",async c=>{
   });
   return c.json({ok:true,webhookUrl:base+"/api/telegram/webhook"});
 });
+
+app.post("/api/products/:id/checkout",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number;couponCode?:string;provider?:"wallet"|"oxapay"|"nowpayments"|"zarinpal";walletUseUsdCents?:number;payCurrency?:string}>().catch(()=>({} as any));
+  const quantity=Number(b.quantity||1),provider=b.provider||"wallet";
+  if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10||!["wallet","oxapay","nowpayments","zarinpal"].includes(provider))return c.json({ok:false,error:"invalid_checkout"},400);
+  const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
+  if(!p||Number(p.stock)<quantity)return c.json({ok:false,error:"product_unavailable_or_out_of_stock"},409);
+  const subtotal=Number(p.price_usd_cents)*quantity;
+  const coupon=await reserveCoupon(c,b.couponCode,"product_purchase",Number(user.id),subtotal);
+  if(coupon.error)return c.json({ok:false,error:coupon.error},400);
+  const total=Math.max(0,subtotal-coupon.discountUsdCents);
+  const walletUse=provider==="wallet"?total:Math.max(0,Math.min(total,Number(b.walletUseUsdCents||0)));
+  const externalDue=total-walletUse;
+  if(provider==="wallet"&&externalDue>0){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"wallet_payment_required"},400);}
+  if(walletUse>0){
+    const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+      .bind(walletUse,Number(user.id),walletUse).run();
+    if(!debit.meta.changes){await releaseCoupon(c,coupon.couponId);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:walletUse},402);}
+  }
+  const now=Math.floor(Date.now()/1000);
+  const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity,wallet_amount_usd_cents,external_amount_usd_cents,coupon_id,reservation_expires_at) VALUES(?,?,?,'pending_payment',?,?,?,?,?,?) RETURNING id")
+    .bind(Number(user.id),id,total,provider,quantity,walletUse,externalDue,coupon.couponId,now+3600).first<{id:number}>();
+  if(!order){
+    await releaseCoupon(c,coupon.couponId);
+    if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();
+    return c.json({ok:false,error:"order_create_failed"},500);
+  }
+  if(p.delivery_method==="automatic"){
+    const rows=await c.env.DB.prepare("SELECT id FROM inventory_items WHERE product_id=? AND status='available' ORDER BY id LIMIT ?").bind(id,quantity).all<{id:number}>();
+    const inventoryIds=(rows.results||[]).map(x=>x.id);
+    if(inventoryIds.length!==quantity){await c.env.DB.prepare("UPDATE orders SET status='failed' WHERE id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();return c.json({ok:false,error:"inventory_out_of_sync",refunded:true},409);}
+    for(const itemId of inventoryIds){
+      const reserved=await c.env.DB.prepare("UPDATE inventory_items SET status='reserved',order_id=? WHERE id=? AND status='available'").bind(order.id,itemId).run();
+      if(!reserved.meta.changes){
+        await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=?").bind(order.id).run();
+        await c.env.DB.prepare("UPDATE orders SET status='failed' WHERE id=?").bind(order.id).run();
+        await releaseCoupon(c,coupon.couponId);
+        if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();
+        return c.json({ok:false,error:"inventory_reservation_conflict",refunded:true},409);
+      }
+    }
+  }else{
+    const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=unixepoch() WHERE id=? AND stock>=?").bind(quantity,id,quantity).run();
+    if(!stock.meta.changes){
+      await c.env.DB.prepare("UPDATE orders SET status='failed' WHERE id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);
+      if(walletUse>0)await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();
+      return c.json({ok:false,error:"out_of_stock",refunded:true},409);
+    }
+  }
+  if(walletUse>0)await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_checkout',?,? FROM users WHERE id=?")
+    .bind(-walletUse,"order-"+order.id,"پرداخت کیف پول سفارش "+order.id,Number(user.id)).run();
+  await recordCoupon(c,coupon.couponId,Number(user.id),order.id);
+  if(externalDue===0){
+    if(p.delivery_method==="automatic"){
+      await c.env.DB.prepare("UPDATE inventory_items SET status='delivered',delivered_at=unixepoch() WHERE order_id=? AND status='reserved'").bind(order.id).run();
+      await c.env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch(),updated_at=unixepoch() WHERE id=?").bind(order.id).run();
+      await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END WHERE id=?").bind(id,id,id).run();
+    }else await c.env.DB.prepare("UPDATE orders SET status='paid',updated_at=unixepoch() WHERE id=?").bind(order.id).run();
+    return c.json({ok:true,orderId:order.id,status:p.delivery_method==="automatic"?"delivered":"paid_pending_delivery",externalDueUsdCents:0});
+  }
+  try{
+    let paymentId="",checkoutUrl:string|null=null,details:Record<string,unknown>={},currency="USD",amountLocal:number|null=null;
+    if(provider==="oxapay"){
+      const key=await getGatewaySecret(c,"gateway_oxapay_api_key");if(!key)throw new Error("OxaPay is not configured");
+      const invoice=await createOxaInvoice(key,externalDue/100,"order-"+order.id,"Product order #"+order.id);paymentId=invoice.trackId;checkoutUrl=invoice.paymentUrl;details={paymentUrl:checkoutUrl};
+    }else if(provider==="nowpayments"){
+      const key=await getGatewaySecret(c,"gateway_nowpayments_api_key");if(!key)throw new Error("NOWPayments is not configured");
+      const configured=(await getGatewayFlag(c,"gateway_nowpayments_currencies"))||"usdttrc20";const allowed=configured.split(",").map((x:string)=>x.trim().toLowerCase()).filter(Boolean);
+      const selected=String(b.payCurrency||allowed[0]).toLowerCase();if(!allowed.includes(selected))throw new Error("Selected currency is not enabled");
+      const pay=await createNowPayment(key,externalDue/100,"order-"+order.id,selected,"Product order #"+order.id);paymentId=pay.paymentId;details={payAddress:pay.payAddress,payAmount:pay.payAmount,payCurrency:pay.payCurrency};
+    }else{
+      const merchant=await getGatewaySecret(c,"gateway_zarinpal_merchant_id");if(!merchant)throw new Error("Zarinpal is not configured");
+      const rate=await getLiveUsdtTomanRate(c.env.DB),toman=Math.ceil((externalDue/100)*rate),sandbox=(await getGatewayFlag(c,"gateway_zarinpal_sandbox"))==="1";
+      const base=(c.env.PUBLIC_BASE_URL||new URL(c.req.url).origin).replace(/\/$/,"");
+      const pay=await createZarinpalRequest(merchant,toman,base+"/api/payments/zarinpal/callback?orderId="+order.id,"خرید محصول #"+order.id,sandbox);
+      paymentId=pay.authority;checkoutUrl=pay.paymentUrl;currency="IRR";amountLocal=pay.amountRial;details={amountToman:toman,amountRial:pay.amountRial,rate,authority:pay.authority};
+    }
+    await c.env.DB.prepare("INSERT INTO payments(user_id,order_id,provider,provider_payment_id,amount_usd_cents,amount_local,currency,status,checkout_url,payment_details,expires_at) VALUES(?,?,?,?,?,?,?,'pending',?,?,?)")
+      .bind(Number(user.id),order.id,provider,paymentId,externalDue,amountLocal,currency,checkoutUrl,JSON.stringify(details),now+3600).run();
+    return c.json({ok:true,orderId:order.id,status:"pending_payment",provider,checkoutUrl,details,externalDueUsdCents:externalDue},201);
+  }catch(e){
+    await c.env.DB.prepare("UPDATE orders SET status='failed',updated_at=unixepoch() WHERE id=?").bind(order.id).run();
+    if(p.delivery_method==="automatic")await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL WHERE order_id=? AND status='reserved'").bind(order.id).run();
+    else await c.env.DB.prepare("UPDATE products SET stock=stock+?,is_active=1,updated_at=unixepoch() WHERE id=?").bind(quantity,id).run();
+    await c.env.DB.prepare("DELETE FROM coupon_redemptions WHERE order_id=?").bind(order.id).run();await releaseCoupon(c,coupon.couponId);
+    if(walletUse>0){await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(walletUse,Number(user.id)).run();await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_checkout_refund',?,'Refund after gateway error' FROM users WHERE id=?").bind(walletUse,"order-"+order.id,Number(user.id)).run();}
+    return c.json({ok:false,error:e instanceof Error?e.message:"gateway_create_failed",refunded:true},502);
+  }
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
