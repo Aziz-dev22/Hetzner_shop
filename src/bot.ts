@@ -28,7 +28,7 @@ export async function processTelegramUpdate(env:BotEnv,update:Record<string,any>
     .bind(telegramId,typeof from.username==="string"?from.username:null,String(from.first_name||""),String(from.last_name||""),role,String(from.language_code||"fa").toLowerCase().startsWith("en")?"en":"fa").run();
   const user=await env.DB.prepare("SELECT id,role,wallet_balance_usd_cents,is_blocked,language_code FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string;wallet_balance_usd_cents:number;is_blocked:number;language_code:string}>();
   if(!user||user.is_blocked)return;
-  const english=user.language_code==="en";
+  const english=user.role!=="admin"&&user.language_code==="en";
   if(callback){
     const data=String(callback.data||"");
     await telegramCall(env.BOT_TOKEN,"answerCallbackQuery",{callback_query_id:callback.id});
