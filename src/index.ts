@@ -75,8 +75,14 @@ app.post("/api/auth/telegram", async c => {
   return c.json({ok:true,user:result.user});
 });
 app.get("/api/me",async c=>{const u=await authenticate(c);if(u instanceof Response)return u;return c.json({ok:true,user:u});});
+app.get("/api/categories",async c=>{
+  const rows=await c.env.DB.prepare("SELECT id,name,slug,sort_order FROM product_categories WHERE is_active=1 ORDER BY sort_order,name").all();
+  return c.json({ok:true,categories:rows.results});
+});
 app.get("/api/products",async c=>{
-  const rows=await c.env.DB.prepare("SELECT id,category,title,description,price_usd_cents,stock,image_url FROM products WHERE is_active=1 AND (is_hidden_when_sold_out=0 OR stock>0) ORDER BY category,title").all();
+  const category=(c.req.query("category")||"").trim();
+  const sql="SELECT id,category,title,description,price_usd_cents,stock,image_url FROM products WHERE is_active=1 AND (is_hidden_when_sold_out=0 OR stock>0) "+(category?"AND category=? ":"")+"ORDER BY category,title";
+  const rows=category?await c.env.DB.prepare(sql).bind(category).all():await c.env.DB.prepare(sql).all();
   return c.json({ok:true,products:rows.results});
 });
 app.get("/api/servers",async c=>{
@@ -440,11 +446,26 @@ app.get("/api/admin/ips",async c=>{
 });
 
 
+app.post("/api/admin/categories",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{name?:string;sortOrder?:number}>().catch(()=>({} as any));
+  const name=String(b.name||"").trim().slice(0,80),slug=name.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g,"-").replace(/^-|-$/g,"");
+  if(!name||!slug)return c.json({ok:false,error:"category_name_required"},400);
+  try{const r=await c.env.DB.prepare("INSERT INTO product_categories(name,slug,sort_order) VALUES(?,?,?)").bind(name,slug,Number(b.sortOrder||100)).run();return c.json({ok:true,id:r.meta.last_row_id},201);}
+  catch{return c.json({ok:false,error:"category_already_exists"},409);}
+});
+app.post("/api/admin/categories/:id/active",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{active?:boolean}>().catch(()=>({} as any));
+  if(!Number.isSafeInteger(id)||typeof b.active!=="boolean")return c.json({ok:false,error:"invalid_request"},400);
+  await c.env.DB.prepare("UPDATE product_categories SET is_active=? WHERE id=?").bind(b.active?1:0,id).run();return c.json({ok:true});
+});
 app.post("/api/admin/products",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({} as any));
   const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=Number(b.stock||0);
   if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||stock<0||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
+  await c.env.DB.prepare("INSERT OR IGNORE INTO product_categories(name,slug) VALUES(?,?)").bind(category,category.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]+/g,"-")).run();
   const r=await c.env.DB.prepare("INSERT INTO products(category,title,description,price_usd_cents,stock,image_url,delivery_method) VALUES(?,?,?,?,?,?,?)")
     .bind(category,title,String(b.description||"").slice(0,2000),price,stock,b.imageUrl||null,b.deliveryMethod||"manual").run();
   await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'product_created','product',?,?)")
