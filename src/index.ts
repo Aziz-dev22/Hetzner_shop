@@ -372,6 +372,105 @@ app.get("/api/admin/ips",async c=>{
   return c.json({ok:true,ips:all});
 });
 
+
+app.post("/api/admin/products",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const b=await c.req.json<{category?:string;title?:string;description?:string;priceUsdCents?:number;stock?:number;imageUrl?:string;deliveryMethod?:"manual"|"automatic"}>().catch(()=>({}));
+  const category=(b.category||"").trim(),title=(b.title||"").trim(),price=Number(b.priceUsdCents),stock=Number(b.stock||0);
+  if(!category||!title||!Number.isSafeInteger(price)||price<0||!Number.isSafeInteger(stock)||stock<0||!["manual","automatic"].includes(b.deliveryMethod||""))return c.json({ok:false,error:"invalid_product"},400);
+  const r=await c.env.DB.prepare("INSERT INTO products(category,title,description,price_usd_cents,stock,image_url,delivery_method) VALUES(?,?,?,?,?,?,?)")
+    .bind(category,title,String(b.description||"").slice(0,2000),price,stock,b.imageUrl||null,b.deliveryMethod||"manual").run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,'product_created','product',?,?)")
+    .bind(Number(admin.id),String(r.meta.last_row_id),title).run();
+  return c.json({ok:true,id:r.meta.last_row_id},201);
+});
+app.post("/api/admin/products/:id/inventory",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{items?:string[]}>().catch(()=>({}));
+  const items=(b.items||[]).map(x=>String(x).trim()).filter(Boolean).slice(0,200);
+  if(!Number.isSafeInteger(id)||id<=0||!items.length)return c.json({ok:false,error:"inventory_items_required"},400);
+  const product=await c.env.DB.prepare("SELECT id,delivery_method FROM products WHERE id=?").bind(id).first<{id:number;delivery_method:string}>();
+  if(!product)return c.json({ok:false,error:"product_not_found"},404);
+  if(product.delivery_method!=="automatic")return c.json({ok:false,error:"automatic_delivery_only"},400);
+  for(const item of items){
+    const encrypted=await encryptSecret(item,c.env.ENCRYPTION_KEY);
+    await c.env.DB.prepare("INSERT INTO inventory_items(product_id,secret_payload,status) VALUES(?,?,'available')").bind(id,encrypted).run();
+  }
+  await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=1,updated_at=unixepoch() WHERE id=?").bind(id,id).run();
+  return c.json({ok:true,added:items.length});
+});
+app.post("/api/products/:id/purchase",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const b=await c.req.json<{quantity?:number}>().catch(()=>({}));const quantity=Number(b.quantity||1);
+  if(!Number.isSafeInteger(id)||id<=0||!Number.isSafeInteger(quantity)||quantity<1||quantity>10)return c.json({ok:false,error:"invalid_order"},400);
+  const p=await c.env.DB.prepare("SELECT * FROM products WHERE id=? AND is_active=1").bind(id).first<Record<string,unknown>>();
+  if(!p)return c.json({ok:false,error:"product_unavailable"},404);
+  if(Number(p.stock)<quantity)return c.json({ok:false,error:"out_of_stock"},409);
+  const total=Number(p.price_usd_cents)*quantity;
+  let reservedItems:Array<{id:number;secret_payload:string}>=[];
+  if(p.delivery_method==="automatic"){
+    const rows=await c.env.DB.prepare("SELECT id,secret_payload FROM inventory_items WHERE product_id=? AND status='available' ORDER BY id LIMIT ?").bind(id,quantity).all<{id:number;secret_payload:string}>();
+    reservedItems=rows.results||[];if(reservedItems.length!==quantity)return c.json({ok:false,error:"inventory_out_of_sync"},409);
+  }
+  const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+    .bind(total,Number(user.id),total).run();
+  if(!debit.meta.changes)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:total},402);
+  const order=await c.env.DB.prepare("INSERT INTO orders(user_id,product_id,amount_usd_cents,status,payment_provider,quantity) VALUES(?,?,?,'paid','wallet',?) RETURNING id")
+    .bind(Number(user.id),id,total,quantity).first<{id:number}>();
+  if(!order){
+    await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();
+    return c.json({ok:false,error:"order_create_failed",refunded:true},500);
+  }
+  if(p.delivery_method==="automatic"){
+    let ok=true;
+    for(const item of reservedItems){
+      const updated=await c.env.DB.prepare("UPDATE inventory_items SET status='delivered',order_id=?,delivered_at=unixepoch() WHERE id=? AND status='available'").bind(order.id,item.id).run();
+      if(!updated.meta.changes){ok=false;break;}
+    }
+    if(!ok){
+      await c.env.DB.prepare("UPDATE inventory_items SET status='available',order_id=NULL,delivered_at=NULL WHERE order_id=?").bind(order.id).run();
+      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();
+      await c.env.DB.prepare("UPDATE orders SET status='stock_issue' WHERE id=?").bind(order.id).run();
+      return c.json({ok:false,error:"inventory_reservation_conflict",refunded:true},409);
+    }
+    await c.env.DB.prepare("UPDATE orders SET status='delivered',delivered_at=unixepoch() WHERE id=?").bind(order.id).run();
+    await c.env.DB.prepare("UPDATE products SET stock=(SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available'),is_active=CASE WHEN (SELECT COUNT(*) FROM inventory_items WHERE product_id=? AND status='available')=0 THEN 0 ELSE 1 END,updated_at=unixepoch() WHERE id=?").bind(id,id,id).run();
+  }else{
+    const stock=await c.env.DB.prepare("UPDATE products SET stock=stock-?,is_active=CASE WHEN stock-?<=0 THEN 0 ELSE is_active END,updated_at=unixepoch() WHERE id=? AND stock>=?")
+      .bind(quantity,quantity,id,quantity).run();
+    if(!stock.meta.changes){
+      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+? WHERE id=?").bind(total,Number(user.id)).run();
+      await c.env.DB.prepare("UPDATE orders SET status='stock_issue' WHERE id=?").bind(order.id).run();
+      return c.json({ok:false,error:"out_of_stock",refunded:true},409);
+    }
+  }
+  await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_purchase',?,? FROM users WHERE id=?")
+    .bind(-total,"order-"+order.id,"خرید محصول "+String(p.title),Number(user.id)).run();
+  if(p.delivery_method==="automatic"){
+    const payloads=await c.env.DB.prepare("SELECT secret_payload FROM inventory_items WHERE order_id=? ORDER BY id").bind(order.id).all<{secret_payload:string}>();
+    const delivery=[];
+    for(const item of payloads.results||[])delivery.push(await decryptSecret(item.secret_payload,c.env.ENCRYPTION_KEY));
+    return c.json({ok:true,orderId:order.id,status:"delivered",delivery});
+  }
+  await notifyOwnerAndAdmins(c.env,Number(user.id),`سفارش محصول «${p.title}» با شماره ${order.id} پرداخت شد و برای تحویل دستی در انتظار ادمین است.`);
+  return c.json({ok:true,orderId:order.id,status:"paid_pending_delivery"});
+});
+app.get("/api/orders",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const rows=await c.env.DB.prepare(`SELECT o.id,o.product_id,o.amount_usd_cents,o.status,o.quantity,o.created_at,o.delivered_at,p.title
+    FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id=? ORDER BY o.created_at DESC LIMIT 100`).bind(Number(user.id)).all();
+  return c.json({ok:true,orders:rows.results});
+});
+app.get("/api/orders/:id/delivery",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));const order=await c.env.DB.prepare("SELECT id,status,user_id FROM orders WHERE id=?").bind(id).first<{id:number;status:string;user_id:number}>();
+  if(!order||Number(order.user_id)!==Number(user.id))return c.json({ok:false,error:"order_not_found"},404);
+  if(order.status!=="delivered")return c.json({ok:false,error:"not_delivered"},409);
+  const rows=await c.env.DB.prepare("SELECT secret_payload FROM inventory_items WHERE order_id=? ORDER BY id").bind(id).all<{secret_payload:string}>();
+  const delivery=[];for(const row of rows.results||[])delivery.push(await decryptSecret(row.secret_payload,c.env.ENCRYPTION_KEY));
+  return c.json({ok:true,delivery});
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
