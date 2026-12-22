@@ -411,6 +411,7 @@ app.post("/api/servers/:id/renew",async c=>{
   }
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,traffic_warning_sent=0,traffic_used_bytes=0,traffic_in_bytes=0,traffic_out_bytes=0,quota_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
+    c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Automatically dismissed after successful server renewal',completed_at=unixepoch() WHERE server_id=? AND status='pending'").bind(id),
     c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at,order_id) VALUES(?,?,?,?,?,'completed',unixepoch(),?)").bind(id,Number(user.id),days,amount,"wallet",order.id),
     ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,"تمدید سرور "+String(s.name)+" به مدت "+days+" روز",Number(user.id))]:[])
   ]);
@@ -488,6 +489,14 @@ app.post("/api/admin/server-actions/:id/resolve",async c=>{
   const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(Number(action.server_id)).first<Record<string,unknown>>();
   if(!s)return c.json({ok:false,error:"server_not_found"},404);
   if(b.decision==="delete"){
+    if(action.action==="review_delete"&&!["expiry_review","quota_limit_review"].includes(String(s.pending_admin_action||""))){
+      await c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Stale review: server is no longer awaiting expiry/quota deletion review',completed_at=unixepoch() WHERE id=? AND status='pending'").bind(actionId).run();
+      return c.json({ok:false,error:"stale_server_review"},409);
+    }
+    if(!s.pending_admin_action){
+      await c.env.DB.prepare("UPDATE server_actions SET status='dismissed',details='Stale action: server no longer has a pending admin action',completed_at=unixepoch() WHERE id=? AND status='pending'").bind(actionId).run();
+      return c.json({ok:false,error:"stale_server_action"},409);
+    }
     try{if(s.provider_id)await (await getProviderClient(c,Number(s.provider_id))).deleteServer(Number(s.hetzner_server_id));}
     catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"delete_failed"},502);}
     await c.env.DB.prepare("UPDATE servers SET status='deleted',pending_admin_action=NULL,updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
