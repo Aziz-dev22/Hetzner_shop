@@ -348,7 +348,7 @@ app.post("/api/servers/:id/renew",async c=>{
     return c.json({ok:false,error:"renewal_order_failed",refunded:true},500);
   }
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
+    c.env.DB.prepare("UPDATE servers SET expires_at=?,monthly_price_usd_cents=?,pending_admin_action=NULL,expiry_warning_sent_at=NULL,expired_powered_off_at=NULL,traffic_warning_sent=0,traffic_used_bytes=0,traffic_in_bytes=0,traffic_out_bytes=0,quota_warning_sent_at=NULL,status=CASE WHEN status='off' THEN 'unknown' ELSE status END,updated_at=unixepoch() WHERE id=?").bind(newExpiry,monthly,id),
     c.env.DB.prepare("INSERT INTO server_renewals(server_id,user_id,days,amount_usd_cents,payment_source,status,completed_at,order_id) VALUES(?,?,?,?,?,'completed',unixepoch(),?)").bind(id,Number(user.id),days,amount,"wallet",order.id),
     ...(amount>0?[c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'server_renewal',? FROM users WHERE id=?").bind(-amount,"تمدید سرور "+String(s.name)+" به مدت "+days+" روز",Number(user.id))]:[])
   ]);
