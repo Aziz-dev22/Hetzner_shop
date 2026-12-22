@@ -34,6 +34,8 @@ async function loadHome(){
     const rules=document.querySelector("#shop-rules");
     if(info.rules){rules.textContent=info.rules;rules.classList.remove("hidden");}else{rules.textContent="";rules.classList.add("hidden");}
     document.querySelector("#custom-buttons").innerHTML=info.customButtons.map(b=>'<a class="action custom-link" target="_blank" rel="noopener" href="'+esc(b.url)+'">'+esc(b.label)+'</a>').join("");
+    const badge=document.querySelector("#enamad-badge");badge.innerHTML="";
+    if(info.enamadUrl&&info.enamadImageUrl){const a=document.createElement("a");a.href=info.enamadUrl;a.target="_blank";a.rel="noopener";const img=document.createElement("img");img.src=info.enamadImageUrl;img.alt="نماد اعتماد الکترونیکی";img.loading="lazy";a.appendChild(img);badge.appendChild(a);}
   }catch(e){console.warn("shop_info_load_failed",e);}
 }
 async function loadPlans(){
