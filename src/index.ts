@@ -399,7 +399,7 @@ app.post("/api/admin/servers/:id/expiry-adjust",async c=>{
 app.post("/api/admin/servers/:id/transfer",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{telegramId?:string}>().catch(()=>({} as any));
-  const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^\\d{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
+  const telegramId=String(b.telegramId||"").trim();if(!Number.isSafeInteger(id)||id<=0||!/^[0-9]{3,20}$/.test(telegramId))return c.json({ok:false,error:"invalid_request"},400);
   await c.env.DB.prepare("INSERT OR IGNORE INTO users(telegram_id,first_name,role,updated_at) VALUES(?,'','customer',unixepoch())").bind(telegramId).run();
   const target=await c.env.DB.prepare("SELECT id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;role:string}>();if(!target)return c.json({ok:false,error:"user_create_failed"},500);
   const update=await c.env.DB.prepare("UPDATE servers SET owner_user_id=?,protected_from_automation=?,updated_at=unixepoch() WHERE id=?").bind(target.id,target.role==="admin"?1:0,id).run();
@@ -714,7 +714,7 @@ app.post("/api/admin/servers/purchase",async c=>{
   const telegramId=String(b.telegramId||admin.telegram_id||"").trim(),planId=Number(b.planId),days=Number(b.days||30);
   const image=String(b.image||"ubuntu-24.04");
   if(!/^\d{3,20}$/.test(telegramId)||!Number.isSafeInteger(planId)||planId<=0||![1,3,7,30].includes(days)||!["ubuntu-24.04","ubuntu-22.04","debian-13","debian-12"].includes(image))return c.json({ok:false,error:"invalid_purchase"},400);
-  const target=await c.env.DB.prepare("SELECT id,telegram_id FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;telegram_id:string}>();
+  const target=await c.env.DB.prepare("SELECT id,telegram_id,role FROM users WHERE telegram_id=?").bind(telegramId).first<{id:number;telegram_id:string}>();
   if(!target)return c.json({ok:false,error:"target_user_not_found"},404);
   const plan=await c.env.DB.prepare("SELECT p.*,v.is_active,v.sales_enabled FROM plans p JOIN providers v ON v.id=p.provider_id WHERE p.id=? AND p.is_active=1").bind(planId).first<Record<string,unknown>>();
   if(!plan||!plan.is_active||!plan.sales_enabled)return c.json({ok:false,error:"plan_unavailable"},404);
@@ -723,17 +723,25 @@ app.post("/api/admin/servers/purchase",async c=>{
   const pricing=await calculateMonthlyPriceUsdCents(c.env.DB,type,String(plan.location),Number(plan.margin_percent));
   const amount=b.free?0:Math.ceil(pricing.amountUsdCents*days/30);
   const name=String(b.name||"admin-created-server").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").slice(0,63);
+  const balance=await c.env.DB.prepare("SELECT wallet_balance_usd_cents FROM users WHERE id=?").bind(target.id).first<{wallet_balance_usd_cents:number}>();
+  if(!b.free&&Number(balance?.wallet_balance_usd_cents||0)<amount)return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);
   const server=await client.createServer({name,server_type:String(plan.server_type),image,location:String(plan.location),include_ipv6:b.includeIpv6===true&&!!plan.include_ipv6});
   const expiry=Math.floor(Date.now()/1000)+days*86400;
+  let charged=false;
   try{
+    if(amount>0){
+      const debit=await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=? AND wallet_balance_usd_cents>=?")
+        .bind(amount,target.id,amount).run();
+      if(!debit.meta.changes){await client.deleteServer(server.id);return c.json({ok:false,error:"insufficient_wallet",requiredUsdCents:amount},402);}
+      charged=true;
+    }
     await c.env.DB.batch([
       c.env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,owner_user_id,plan_id,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,monthly_price_usd_cents,margin_percent,protected_from_automation,last_synced_at)
         VALUES(?,?,'hetzner',?,?,?,?,?,?,?,?,?,20000000000000,?,?,?,unixepoch())`)
-        .bind(String(server.id),Number(plan.provider_id),target.id,planId,server.name,String(plan.server_type),String(plan.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expiry,pricing.amountUsdCents,Number(plan.margin_percent),target.id===Number(admin.id)?1:0),
+        .bind(String(server.id),Number(plan.provider_id),target.id,planId,server.name,String(plan.server_type),String(plan.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expiry,pricing.amountUsdCents,Number(plan.margin_percent),target.role==="admin"?1:0),
       c.env.DB.prepare("INSERT INTO orders(user_id,amount_usd_cents,status,payment_provider,server_id,term_days) VALUES(?,?,'completed','admin',(SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?),?)")
         .bind(target.id,amount,Number(plan.provider_id),String(server.id),days),
       ...(amount>0?[
-        c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents-?,updated_at=unixepoch() WHERE id=?").bind(amount,target.id),
         c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'admin_server_purchase',? FROM users WHERE id=?").bind(-amount,"خرید سرور توسط ادمین",target.id)
       ]:[])
     ]);
@@ -743,7 +751,11 @@ app.post("/api/admin/servers/purchase",async c=>{
     return c.json({ok:true,serverId:server.id,amountUsdCents:amount,free:!!b.free});
   }catch(e){
     try{await client.deleteServer(server.id);}catch(cleanup){console.error("admin_purchase_cleanup_failed",cleanup);}
-    return c.json({ok:false,error:"admin_purchase_finalize_failed"},500);
+    if(charged){
+      await c.env.DB.prepare("UPDATE users SET wallet_balance_usd_cents=wallet_balance_usd_cents+?,updated_at=unixepoch() WHERE id=?").bind(amount,target.id).run();
+      await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,description) SELECT id,?,wallet_balance_usd_cents,'admin_server_purchase_refund','Refund after admin server purchase failure' FROM users WHERE id=?").bind(amount,target.id).run();
+    }
+    return c.json({ok:false,error:"admin_purchase_finalize_failed",refunded:charged},500);
   }
 });
 
