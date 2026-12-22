@@ -74,7 +74,7 @@ async function loadProducts(category=""){
 async function loadServers(){
   const target=document.querySelector("#servers");target.innerHTML="<p>در حال دریافت سرورها…</p>";
   try{const data=await api("/api/servers");target.innerHTML=data.servers.length?data.servers.map(s=>{
-    const expired=!!s.pending_admin_action||(s.expires_at&&s.expires_at*1000<=Date.now());
+    const expired=currentUser?.role!=="admin"&&(!!s.pending_admin_action||(s.expires_at&&s.expires_at*1000<=Date.now()));
     const controls=(expired?["delete"]:["poweron","poweroff","reboot","reset_password","delete"]).map(a=>`<button class="action" data-server="${s.id}" data-action="${a}">${({poweron:"روشن",poweroff:"خاموش",reboot:"ریبوت",reset_password:"تغییر رمز",delete:"درخواست حذف"})[a]}</button>`).join("");
     return card(esc(s.name),`<p>IP: ${esc(s.ipv4||"—")}</p><p>IPv6: ${esc(s.ipv6||"ندارد")}</p><p>نوع: ${esc(s.server_type||"—")} · وضعیت: ${esc(s.status)}</p><p>انقضا: ${s.expires_at?new Date(s.expires_at*1000).toLocaleDateString("fa-IR"):"ثبت نشده"}</p><p>مصرف ترافیک: ${((Number(s.traffic_used_bytes)||0)/1e12).toFixed(2)} / 20 TB</p>`,`<div class="actions">${controls}<select class="renew-days" data-server="${s.id}"><option value="30">تمدید ۳۰ روز</option><option value="7">۷ روز</option><option value="3">۳ روز</option><option value="1">۱ روز</option></select><button class="action renew-server" data-server="${s.id}">تمدید</button><button class="action ipv6-server" data-server="${s.id}">تخصیص IPv6</button><button class="action change-ip-server" data-server="${s.id}">تغییر IPv4</button></div>`);
   }).join(""):"<p>هنوز سروری به حساب شما اختصاص داده نشده است.</p>";
