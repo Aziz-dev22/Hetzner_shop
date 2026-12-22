@@ -23,7 +23,7 @@ async function providerClient(env:JobEnv,providerId:number):Promise<HetznerClien
 export async function notifyOwnerAndAdmins(env:JobEnv,ownerId:number|null,message:string){
   const ids:string[]=[];
   if(ownerId!==null){
-    const owner=await env.DB.prepare("SELECT telegram_id FROM users WHERE id=?").bind(ownerId).first<{telegram_id:string}>();
+    const owner=await env.DB.prepare("SELECT telegram_id FROM users WHERE id=?").bind(ownerId).first<{telegram_id:string;email:string|null}>();
     if(owner?.telegram_id&&!owner.telegram_id.startsWith("email:"))ids.push(owner.telegram_id);
     if(owner?.email&&env.RESEND_API_KEY&&env.EMAIL_FROM){
       try{await fetch("https://api.resend.com/emails",{method:"POST",headers:{"content-type":"application/json","authorization":"Bearer "+env.RESEND_API_KEY},body:JSON.stringify({from:env.EMAIL_FROM,to:[owner.email],subject:"اطلاع‌رسانی Baluch Market",html:"<div style='font-family:Arial;direction:rtl'><p>"+String(message).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\\n/g,"<br>")+"</p></div>"})});}
