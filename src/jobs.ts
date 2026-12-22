@@ -37,6 +37,37 @@ async function createAdminReview(env:JobEnv,serverId:number,ownerId:number|null,
   await notifyOwnerAndAdmins(env,ownerId,reason+"\nسرور خاموش شده و تا تأیید ادمین حذف نخواهد شد.");
 }
 
+
+export async function completeServerOrder(env:JobEnv,orderId:number):Promise<void>{
+  const order=await env.DB.prepare(`SELECT o.*,p.provider_id,p.server_type,p.location,p.margin_percent,p.include_ipv6 AS plan_ipv6
+    FROM orders o JOIN plans p ON p.id=o.server_plan_id WHERE o.id=?`).bind(orderId).first<Record<string,unknown>>();
+  if(!order||order.status==="completed"&&order.server_id)return;
+  const providerId=Number(order.provider_id);
+  const client=await providerClient(env,providerId);
+  let server:any=null;
+  const existing=await client.listServers() as Array<any>;
+  server=existing.find(item=>String(item.labels?.baluch_order_id||"")===String(orderId))||null;
+  if(!server){
+    server=await client.createServer({
+      name:String(order.server_name||"baluch-server"),
+      server_type:String(order.server_type),
+      image:String(order.server_image||"ubuntu-24.04"),
+      location:String(order.location),
+      include_ipv6:Number(order.server_include_ipv6||0)===1&&Number(order.plan_ipv6||0)===1,
+      order_id:orderId
+    });
+  }
+  const owner=await env.DB.prepare("SELECT role FROM users WHERE id=?").bind(Number(order.user_id)).first<{role:string}>();
+  const expires=Math.floor(Date.now()/1000)+Number(order.term_days||30)*86400;
+  await env.DB.prepare(`INSERT INTO servers(hetzner_server_id,provider_id,provider_type,owner_user_id,plan_id,name,server_type,location,ipv4,ipv6,status,expires_at,traffic_limit_bytes,monthly_price_usd_cents,margin_percent,protected_from_automation,last_synced_at)
+    VALUES(?,?,'hetzner',?,?,?,?,?,?,?,?,?,20000000000000,?,?,?,unixepoch())
+    ON CONFLICT(provider_id,hetzner_server_id) DO UPDATE SET owner_user_id=excluded.owner_user_id,plan_id=excluded.plan_id,expires_at=excluded.expires_at,monthly_price_usd_cents=excluded.monthly_price_usd_cents,updated_at=unixepoch()`)
+    .bind(String(server.id),providerId,Number(order.user_id),Number(order.server_plan_id),String(server.name),String(order.server_type),String(order.location),server.public_net?.ipv4?.ip||null,server.public_net?.ipv6?.ip||null,server.status,expires,Number(order.server_monthly_price_usd_cents),Number(order.server_margin_percent),owner?.role==="admin"?1:0).run();
+  const local=await env.DB.prepare("SELECT id FROM servers WHERE provider_id=? AND hetzner_server_id=?").bind(providerId,String(server.id)).first<{id:number}>();
+  await env.DB.prepare("UPDATE orders SET status='completed',server_id=?,updated_at=unixepoch() WHERE id=?").bind(local?.id||null,orderId).run();
+  await notifyOwnerAndAdmins(env,Number(order.user_id),"سرور شما ساخته شد: "+String(server.name)+" · "+String(server.public_net?.ipv4?.ip||"IP در حال تخصیص"));
+}
+
 export async function runScheduledJobs(env:JobEnv):Promise<void>{
   const now=Math.floor(Date.now()/1000);
 
