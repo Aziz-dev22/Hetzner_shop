@@ -495,6 +495,7 @@ app.post("/api/products/:id/purchase",async c=>{
       return c.json({ok:false,error:"out_of_stock",refunded:true},409);
     }
   }
+  await recordCoupon(c,coupon.couponId,Number(user.id),order.id);
   await c.env.DB.prepare("INSERT INTO wallet_transactions(user_id,amount_usd_cents,balance_after_usd_cents,type,reference,description) SELECT id,?,wallet_balance_usd_cents,'product_purchase',?,? FROM users WHERE id=?")
     .bind(-total,"order-"+order.id,"خرید محصول "+String(p.title),Number(user.id)).run();
   if(p.delivery_method==="automatic"){
