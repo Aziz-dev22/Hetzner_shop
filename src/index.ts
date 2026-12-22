@@ -249,6 +249,54 @@ app.post("/api/admin/servers/:id/transfer",async c=>{
   return c.json({ok:true,newOwnerUserId:target.id});
 });
 
+
+app.post("/api/servers/:id/ipv6",async c=>{
+  const user=await authenticate(c);if(user instanceof Response)return user;
+  const id=Number(c.req.param("id"));if(!Number.isSafeInteger(id)||id<=0)return c.json({ok:false,error:"invalid_server"},400);
+  const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(id).first<Record<string,unknown>>();
+  if(!s)return c.json({ok:false,error:"server_not_found"},404);
+  if(user.role!=="admin"&&Number(s.owner_user_id)!==Number(user.id))return c.json({ok:false,error:"forbidden"},403);
+  if(s.provider_type!=="hetzner"||!s.provider_id)return c.json({ok:false,error:"hetzner_only"},400);
+  if(s.ipv6)return c.json({ok:true,ipv6:s.ipv6,alreadyAssigned:true});
+  try{
+    const client=await getProviderClient(c,Number(s.provider_id));
+    const ip=await client.createPrimaryIP({name:`ipv6-server-${s.hetzner_server_id}`,type:"ipv6",assigneeId:Number(s.hetzner_server_id)});
+    await c.env.DB.prepare("UPDATE servers SET ipv6=?,updated_at=unixepoch() WHERE id=?").bind(ip.ip,id).run();
+    await c.env.DB.prepare("INSERT INTO ip_assets(provider_id,hetzner_ip_id,ip_address,ip_type,location,server_id,owner_user_id,status) VALUES(?,?,?,'ipv6',?,?,?,'assigned') ON CONFLICT(provider_id,ip_address) DO UPDATE SET hetzner_ip_id=excluded.hetzner_ip_id,server_id=excluded.server_id,owner_user_id=excluded.owner_user_id,status='assigned',updated_at=unixepoch()")
+      .bind(Number(s.provider_id),String(ip.id),ip.ip,String(s.location||""),id,s.owner_user_id?Number(s.owner_user_id):null).run();
+    await notifyOwnerAndAdmins(c.env,Number(s.owner_user_id)||null,`IPv6 برای سرور ${s.name} تخصیص یافت: ${ip.ip}`);
+    return c.json({ok:true,ipv6:ip.ip});
+  }catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"ipv6_assignment_failed"},502);}
+});
+
+app.get("/api/admin/server-actions",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const rows=await c.env.DB.prepare(`SELECT a.*,s.name AS server_name,s.hetzner_server_id,s.owner_user_id FROM server_actions a
+    JOIN servers s ON s.id=a.server_id WHERE a.status='pending' ORDER BY a.created_at ASC LIMIT 100`).all();
+  return c.json({ok:true,actions:rows.results});
+});
+app.post("/api/admin/server-actions/:id/resolve",async c=>{
+  const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
+  const actionId=Number(c.req.param("id"));const b=await c.req.json<{decision?:"delete"|"dismiss"}>().catch(()=>({}));
+  if(!Number.isSafeInteger(actionId)||actionId<=0||!["delete","dismiss"].includes(b.decision||""))return c.json({ok:false,error:"invalid_request"},400);
+  const action=await c.env.DB.prepare("SELECT * FROM server_actions WHERE id=? AND status='pending'").bind(actionId).first<Record<string,unknown>>();
+  if(!action)return c.json({ok:false,error:"action_not_found"},404);
+  const s=await c.env.DB.prepare("SELECT * FROM servers WHERE id=?").bind(Number(action.server_id)).first<Record<string,unknown>>();
+  if(!s)return c.json({ok:false,error:"server_not_found"},404);
+  if(b.decision==="delete"){
+    try{if(s.provider_id)await (await getProviderClient(c,Number(s.provider_id))).deleteServer(Number(s.hetzner_server_id));}
+    catch(e){return c.json({ok:false,error:e instanceof Error?e.message:"delete_failed"},502);}
+    await c.env.DB.prepare("UPDATE servers SET status='deleted',pending_admin_action=NULL,updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
+  }else{
+    await c.env.DB.prepare("UPDATE servers SET pending_admin_action=NULL,updated_at=unixepoch() WHERE id=?").bind(Number(s.id)).run();
+  }
+  await c.env.DB.prepare("UPDATE server_actions SET status=?,details=?,completed_at=unixepoch() WHERE id=?")
+    .bind(b.decision==="delete"?"approved":"dismissed",`Resolved by admin ${admin.telegram_id}`,actionId).run();
+  await c.env.DB.prepare("INSERT INTO admin_audit_log(admin_user_id,action,target_type,target_id,details) VALUES(?,?,?,?,?)")
+    .bind(Number(admin.id),`server_action_${b.decision}`,"server",String(s.id),`action_id=${actionId}`).run();
+  return c.json({ok:true});
+});
+
 app.post("/api/telegram/webhook",async c=>{
   const secret=c.req.header("X-Telegram-Bot-Api-Secret-Token");if(!c.env.TELEGRAM_WEBHOOK_SECRET||secret!==c.env.TELEGRAM_WEBHOOK_SECRET)return c.json({ok:false,error:"unauthorized"},401);
   const update=await c.req.json().catch(()=>null);if(!update||typeof update!=="object")return c.json({ok:false,error:"invalid_update"},400);
