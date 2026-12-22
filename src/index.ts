@@ -393,7 +393,7 @@ app.post("/api/admin/products",async c=>{
 app.post("/api/admin/products/:id/inventory",async c=>{
   const admin=await requireAdmin(c);if(admin instanceof Response)return admin;
   const id=Number(c.req.param("id"));const b=await c.req.json<{items?:string[]}>().catch(()=>({} as any));
-  const items=(b.items||[]).map(x=>String(x).trim()).filter(Boolean).slice(0,200);
+  const items=(b.items||[]).map((x:string)=>String(x).trim()).filter(Boolean).slice(0,200);
   if(!Number.isSafeInteger(id)||id<=0||!items.length)return c.json({ok:false,error:"inventory_items_required"},400);
   const product=await c.env.DB.prepare("SELECT id,delivery_method FROM products WHERE id=?").bind(id).first<{id:number;delivery_method:string}>();
   if(!product)return c.json({ok:false,error:"product_not_found"},404);
