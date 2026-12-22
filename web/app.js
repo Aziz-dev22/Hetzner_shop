@@ -254,7 +254,7 @@ async function setAuthenticatedUser(user){
   document.querySelector("#email-login").classList.add("hidden");
   document.querySelector("nav.tabs").classList.remove("hidden");document.querySelector("#view-home").classList.remove("hidden");
   if(currentUser.role==="admin")document.querySelector(".admin-only").classList.remove("hidden");
-  document.querySelector(".welcome h1").textContent="سلام "+(currentUser.first_name||"")+"، خوش آمدید 👋";
+  document.querySelector(".welcome h1").textContent="سلام "+(currentUser.first_name||"")+"، خوش آمدید 👋";loadHome();
 }
 function showEmailLogin(){
   statusEl.textContent="ورود با ایمیل";
